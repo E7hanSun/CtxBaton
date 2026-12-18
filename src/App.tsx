@@ -3,6 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import {
   AlertCircle,
   ArrowRightLeft,
+  Blocks,
   Clock,
   FileText,
   FolderGit2,
@@ -26,6 +27,7 @@ import {
   ToolBadge,
   ToolDot,
 } from "./components/ToolBadge";
+import { ConfigHubModal } from "./components/ConfigHubModal";
 import { HandoffModal } from "./components/HandoffModal";
 import { QuickHandoffPalette } from "./components/QuickHandoffPalette";
 import { SettingsModal } from "./components/SettingsModal";
@@ -66,6 +68,7 @@ function App() {
   );
   const [showHandoff, setShowHandoff] = useState(false);
   const [showQuickPalette, setShowQuickPalette] = useState(false);
+  const [showConfigHub, setShowConfigHub] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showToolOutputs, setShowToolOutputs] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -252,6 +255,13 @@ function App() {
               className="rounded-lg border border-indigo-500/30 bg-indigo-500/15 p-1.5 text-indigo-300 hover:bg-indigo-500/25 hover:text-white"
             >
               <Zap className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={() => setShowConfigHub(true)}
+              title="Config Hub (Rules & MCP Sync)"
+              className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white"
+            >
+              <Blocks className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={() => setShowSettings(true)}
@@ -625,6 +635,16 @@ function App() {
             setSelectedId(s.id);
             setShowHandoff(true);
           }}
+        />
+      )}
+
+      {showConfigHub && (
+        <ConfigHubModal
+          workspaces={workspaces}
+          initialWorkspace={
+            workspaceFilter ?? detail?.session.workspace_path ?? null
+          }
+          onClose={() => setShowConfigHub(false)}
         />
       )}
 

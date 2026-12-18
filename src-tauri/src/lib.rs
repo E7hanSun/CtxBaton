@@ -127,6 +127,9 @@ pub fn run() {
             commands::launch_handoff_target,
             commands::raw_native_transfer,
             commands::export_handoff_file,
+            commands::inspect_config_hub,
+            commands::sync_rules,
+            commands::sync_mcp,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

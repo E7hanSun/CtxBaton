@@ -1,6 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
   AppSettings,
+  ConfigHubSnapshot,
+  ConfigSyncResult,
   HandoffOptions,
   HandoffPackage,
   HandoffTarget,
@@ -88,4 +90,22 @@ export const api = {
       workspacePath,
       markdown,
     }),
+
+  inspectConfigHub: (workspacePath: string) =>
+    invoke<ConfigHubSnapshot>("inspect_config_hub", { workspacePath }),
+
+  syncRules: (request: {
+    workspace_path: string;
+    content: string;
+    targets: string[];
+  }) => invoke<ConfigSyncResult>("sync_rules", { request }),
+
+  syncMcp: (request: {
+    workspace_path: string;
+    name: string;
+    command: string | null;
+    args: string[];
+    url: string | null;
+    targets: string[];
+  }) => invoke<ConfigSyncResult>("sync_mcp", { request }),
 };

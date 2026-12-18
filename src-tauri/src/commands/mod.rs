@@ -7,6 +7,10 @@ use serde::Serialize;
 use tauri::State;
 
 use crate::adapters::{adapter_for, sync_all_adapters_lockfree, DEFAULT_MAX_EVENTS};
+use crate::config_sync::{
+    inspect_workspace_config, sync_mcp_server, sync_project_rules, ConfigHubSnapshot,
+    ConfigSyncResult, SyncMcpRequest, SyncRulesRequest,
+};
 use crate::db::{IndexDb, WorkspaceSummary};
 use crate::handoff::launcher::{launch_handoff, LaunchResult};
 use crate::handoff::llm::compress_with_llm;
@@ -238,4 +242,25 @@ pub async fn export_handoff_file(
     tauri::async_runtime::spawn_blocking(move || write_handoff_file(&workspace_path, &markdown))
         .await
         .map_err(|e| format!("export_handoff_file task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn inspect_config_hub(workspace_path: String) -> Result<ConfigHubSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_workspace_config(&workspace_path))
+        .await
+        .map_err(|e| format!("inspect_config_hub task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn sync_rules(request: SyncRulesRequest) -> Result<ConfigSyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || sync_project_rules(&request))
+        .await
+        .map_err(|e| format!("sync_rules task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn sync_mcp(request: SyncMcpRequest) -> Result<ConfigSyncResult, String> {
+    tauri::async_runtime::spawn_blocking(move || sync_mcp_server(&request))
+        .await
+        .map_err(|e| format!("sync_mcp task failed: {e}"))?
 }

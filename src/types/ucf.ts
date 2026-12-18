@@ -155,3 +155,34 @@ export interface RawTransferResult {
   launched: boolean;
   warnings: string[];
 }
+
+export interface RuleFileState {
+  name: string;
+  path: string;
+  exists: boolean;
+  size_bytes: number;
+  content: string;
+}
+
+export interface McpServerEntry {
+  name: string;
+  transport: string;
+  command: string | null;
+  args: string[];
+  url: string | null;
+  env_keys: string[];
+  sources: string[];
+}
+
+export interface ConfigHubSnapshot {
+  workspace_path: string;
+  rules: RuleFileState[];
+  rules_in_sync: boolean;
+  mcp_servers: McpServerEntry[];
+}
+
+export interface ConfigSyncResult {
+  written_paths: string[];
+  backups: string[];
+  message: string;
+}
