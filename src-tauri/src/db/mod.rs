@@ -90,6 +90,8 @@ impl IndexDb {
     }
 
     fn init_schema(&self) -> Result<(), DbError> {
+        const CURRENT_SCHEMA_VERSION: i64 = 2;
+
         self.conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
@@ -129,6 +131,22 @@ impl IndexDb {
             );
             "#,
         )?;
+
+        let ver: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+        if ver < CURRENT_SCHEMA_VERSION {
+            // Index DB is a pure local cache; rebuild cleanly when adapter normalization upgrades
+            self.conn.execute_batch(
+                r#"
+                DELETE FROM sessions;
+                DELETE FROM sessions_fts;
+                PRAGMA user_version = 2;
+                "#,
+            )?;
+        }
+
         Ok(())
     }
 

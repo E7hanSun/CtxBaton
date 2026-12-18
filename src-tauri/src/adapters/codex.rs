@@ -70,13 +70,16 @@ impl CodexAdapter {
                        THEN pr.path
                        ELSE t.cwd
                    END AS resolved_cwd,
-                   COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), NULLIF(t.first_user_message, ''), t.id),
+                   COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), NULLIF(t.first_user_message, ''), ''),
                    COALESCE(NULLIF(t.preview, ''), NULLIF(t.first_user_message, ''), t.title),
                    t.model,
                    t.tokens_used,
                    t.archived,
                    t.git_branch,
-                   t.attached_thread_parent_id
+                   t.attached_thread_parent_id,
+                   t.source,
+                   t.thread_source,
+                   t.has_user_event
             FROM threads t
             LEFT JOIN project_roots pr ON pr.project_id = t.project_id AND pr.position = 0
             ORDER BY COALESCE(t.updated_at_ms, t.updated_at) DESC
@@ -84,32 +87,22 @@ impl CodexAdapter {
         )?;
 
         let rows = stmt.query_map([], |r| {
-            let native_id: String = r.get(0)?;
-            let rollout_path: String = r.get(1)?;
-            let created_raw: i64 = r.get(2)?;
-            let updated_raw: i64 = r.get(3)?;
-            let cwd: String = r.get(4)?;
-            let title_raw: String = r.get(5)?;
-            let preview_raw: String = r.get(6)?;
-            let model: Option<String> = r.get(7)?;
-            let tokens_used: i64 = r.get(8)?;
-            let archived: i64 = r.get(9)?;
-            let git_branch: Option<String> = r.get(10)?;
-            let parent_id: Option<String> = r.get(11)?;
-
             Ok((
-                native_id,
-                rollout_path,
-                created_raw,
-                updated_raw,
-                cwd,
-                title_raw,
-                preview_raw,
-                model,
-                tokens_used,
-                archived,
-                git_branch,
-                parent_id,
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, i64>(8)?,
+                r.get::<_, i64>(9)?,
+                r.get::<_, Option<String>>(10)?,
+                r.get::<_, Option<String>>(11)?,
+                r.get::<_, String>(12)?,
+                r.get::<_, Option<String>>(13)?,
+                r.get::<_, i64>(14)?,
             ))
         })?;
 
@@ -127,13 +120,42 @@ impl CodexAdapter {
                 tokens_used,
                 archived,
                 git_branch,
-                parent_id,
+                attached_parent_id,
+                source_raw,
+                thread_source,
+                has_user_event,
             ) = row?;
+
+            let is_subagent = thread_source.as_deref() == Some("subagent")
+                || source_raw.trim_start().starts_with("{\"subagent\"");
+
+            // Skip empty internal/draft threads with no user interaction and no title
+            if has_user_event == 0 && title_raw.trim().is_empty() && !is_subagent {
+                continue;
+            }
+
+            let resolved_parent = attached_parent_id
+                .filter(|p| !p.is_empty())
+                .or_else(|| extract_codex_subagent_parent(&source_raw))
+                .or_else(|| {
+                    if is_subagent {
+                        Some("__subagent__".to_string())
+                    } else {
+                        None
+                    }
+                })
+                .map(|p| Session::make_id(SourceTool::Codex, &p));
 
             let resolved_path = resolve_codex_rollout_path(&self.root_dir, &rollout_path);
             let (mtime_ms, size_bytes) = file_fingerprint(&resolved_path);
             let created_at = normalize_epoch_ms(created_raw);
             let updated_at = normalize_epoch_ms(updated_raw);
+
+            let display_title = if title_raw.trim().is_empty() {
+                format!("Codex Subagent {}", &native_id[..native_id.len().min(8)])
+            } else {
+                make_preview(&title_raw, 90)
+            };
 
             sessions.push(Session {
                 id: Session::make_id(SourceTool::Codex, &native_id),
@@ -141,16 +163,14 @@ impl CodexAdapter {
                 source_tool: SourceTool::Codex,
                 workspace_path: if cwd.is_empty() { None } else { Some(cwd) },
                 git_branch: git_branch.filter(|b| !b.is_empty()),
-                title: make_preview(&title_raw, 90),
+                title: display_title,
                 preview: make_preview(&preview_raw, 180),
                 model: model.filter(|m| !m.is_empty()),
                 created_at,
                 updated_at: if updated_at > 0 { updated_at } else { mtime_ms },
                 token_estimate: tokens_used.max(0) as u64,
                 message_count: 0,
-                parent_session_id: parent_id
-                    .filter(|p| !p.is_empty())
-                    .map(|p| Session::make_id(SourceTool::Codex, &p)),
+                parent_session_id: resolved_parent,
                 is_archived: archived != 0,
                 source_path: resolved_path.to_string_lossy().to_string(),
                 source_mtime_ms: mtime_ms,
@@ -271,6 +291,9 @@ impl SessionAdapter for CodexAdapter {
                                 EventRole::Assistant
                             };
                             let text = extract_codex_message_content(payload.get("content"));
+                            if role == EventRole::User && is_codex_injected_system_message(&text) {
+                                continue;
+                            }
                             if !text.trim().is_empty() {
                                 seq += 1;
                                 events.push(Event {
@@ -406,6 +429,9 @@ impl SessionAdapter for CodexAdapter {
                 let role = payload.get("role").and_then(|s| s.as_str()).unwrap_or("");
                 if role == "user" || role == "assistant" {
                     let txt = extract_codex_message_content(payload.get("content"));
+                    if role == "user" && is_codex_injected_system_message(&txt) {
+                        continue;
+                    }
                     if !txt.trim().is_empty() {
                         buf.push_str(&truncate_utf8(&txt, 2048));
                         buf.push('\n');
@@ -539,6 +565,43 @@ fn parse_codex_rollout_meta(path: &Path, is_archived: bool) -> Result<Option<Ses
     }))
 }
 
+fn extract_codex_subagent_parent(source_raw: &str) -> Option<String> {
+    let trimmed = source_raw.trim();
+    if !trimmed.starts_with('{') {
+        return None;
+    }
+    let v: Value = serde_json::from_str(trimmed).ok()?;
+    v.get("subagent")
+        .and_then(|s| s.get("thread_spawn"))
+        .and_then(|ts| ts.get("parent_thread_id"))
+        .and_then(|id| id.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+}
+
+/// Filter out Codex's internal injected system/environment/plugin-catalog blocks
+/// that are stored under `role: "user"` in rollout JSONL files.
+fn is_codex_injected_system_message(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.starts_with("<environment_context>")
+        || t.starts_with("<permissions instructions>")
+        || t.starts_with("<INSTRUCTIONS>")
+        || t.starts_with("# AGENTS.md instructions")
+        || t.starts_with("<user_instructions>")
+        || t.starts_with("<collaboration_mode>")
+    {
+        return true;
+    }
+    // Codex injects curated plugin catalogs containing many `@openai-curated-remote` lines
+    if t.matches("@openai-curated-remote").count() >= 3 {
+        return true;
+    }
+    false
+}
+
 fn extract_codex_message_content(content: Option<&Value>) -> String {
     let Some(c) = content else {
         return String::new();
@@ -602,5 +665,21 @@ mod tests {
         let fts = adapter.extract_fts_body(&sessions[0], 4096).unwrap();
         assert!(fts.contains("zstd decompression"));
         assert!(fts.contains("streaming support"));
+    }
+
+    #[test]
+    fn test_codex_subagent_parent_and_system_block_filter() {
+        let src = r#"{"subagent":{"thread_spawn":{"parent_thread_id":"parent-123","depth":1}}}"#;
+        assert_eq!(
+            extract_codex_subagent_parent(src).as_deref(),
+            Some("parent-123")
+        );
+        assert!(is_codex_injected_system_message(
+            "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>"
+        ));
+        assert!(is_codex_injected_system_message(
+            "vidIQ (app-1@openai-curated-remote)\nWolfram (app-2@openai-curated-remote)\nAsana (app-3@openai-curated-remote)"
+        ));
+        assert!(!is_codex_injected_system_message("请帮我排查这个 500 报错"));
     }
 }
