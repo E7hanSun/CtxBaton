@@ -7,13 +7,15 @@
 //!   to exporting `.ctxbaton/handoff.md`, copying to clipboard, and opening the Antigravity app.
 
 use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
+use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use crate::db::{classify_workspace_group, SCRATCHPAD_WORKSPACE_ID};
 use crate::handoff::settings::{CodexLaunchMode, LauncherSettings, TerminalPreference};
 use crate::handoff::{write_handoff_file, HandoffTarget};
 
@@ -48,6 +50,75 @@ pub struct LaunchResult {
     pub conversation_id: Option<String>,
 }
 
+/// Resolve the working directory for launching the target IDE:
+/// - If the source session has a real project workspace, strictly preserve it.
+/// - If the source session is ephemeral / has no workspace, never inherit CtxBaton's
+///   own process cwd (`src-tauri`); route into the target IDE's own native scratch directory.
+pub fn resolve_target_cwd(
+    target: HandoffTarget,
+    workspace_path: Option<&str>,
+    title: &str,
+) -> Option<String> {
+    let home = dirs::home_dir()?;
+    resolve_target_cwd_in_home(&home, target, workspace_path, title)
+}
+
+fn resolve_target_cwd_in_home(
+    home: &Path,
+    target: HandoffTarget,
+    workspace_path: Option<&str>,
+    title: &str,
+) -> Option<String> {
+    if let Some(ws) = workspace_path.map(str::trim).filter(|s| !s.is_empty())
+        && Path::new(ws).is_dir()
+        && classify_workspace_group(ws) != SCRATCHPAD_WORKSPACE_ID
+    {
+        return Some(ws.to_string());
+    }
+
+    let slug = sanitize_slug(title);
+    let date_str = Local::now().format("%Y-%m-%d").to_string();
+
+    let dir: PathBuf = match target {
+        HandoffTarget::Codex => home
+            .join("Documents")
+            .join("Codex")
+            .join(&date_str)
+            .join(&slug),
+        HandoffTarget::ClaudeCode => home
+            .join(".claude")
+            .join("scratch")
+            .join(format!("{date_str}-{slug}")),
+        HandoffTarget::Antigravity | HandoffTarget::Generic => return None,
+    };
+
+    let _ = std::fs::create_dir_all(&dir);
+    Some(dir.to_string_lossy().to_string())
+}
+
+fn sanitize_slug(title: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if !prev_dash && !out.is_empty() {
+            out.push('-');
+            prev_dash = true;
+        }
+        if out.len() >= 32 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    if trimmed.is_empty() {
+        format!("handoff-{}", Local::now().format("%H%M%S"))
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub async fn launch_handoff(
     target: HandoffTarget,
     workspace_path: Option<&str>,
@@ -55,7 +126,8 @@ pub async fn launch_handoff(
     markdown: &str,
     settings: &LauncherSettings,
 ) -> Result<LaunchResult, String> {
-    let handoff_file = match workspace_path.filter(|w| !w.trim().is_empty()) {
+    let resolved_cwd = resolve_target_cwd(target, workspace_path, title);
+    let handoff_file = match resolved_cwd.as_deref() {
         Some(ws) => Some(write_handoff_file(ws, markdown)?),
         None => None,
     };
@@ -67,7 +139,7 @@ pub async fn launch_handoff(
             } else {
                 "Continue the task from the handoff brief."
             };
-            let shell_cmd = build_cli_shell_command(workspace_path, "claude", &[prompt]);
+            let shell_cmd = build_cli_shell_command(resolved_cwd.as_deref(), "claude", &[prompt]);
             open_in_macos_terminal(&shell_cmd, settings.terminal)?;
             Ok(LaunchResult {
                 launched: true,
@@ -90,9 +162,7 @@ pub async fn launch_handoff(
                 let seed_prompt = format!(
                     "以下是通过 CtxBaton 交接过来的上下文。请完整记住下面的背景、已完成工作与卡点，并用 2-3 句话简短确认你已接手且准备就绪（暂不要修改文件或执行命令，等待我的下一步指示）：\n\n{markdown}"
                 );
-                let ws_owned = workspace_path
-                    .filter(|s| !s.trim().is_empty())
-                    .map(|s| s.to_string());
+                let ws_owned = resolved_cwd.clone();
                 let bin_clone = codex_bin.clone();
 
                 // Create a REAL persisted Codex thread via `codex exec --json` and open it directly in Codex Desktop via `codex://threads/<id>`!
@@ -120,7 +190,7 @@ pub async fn launch_handoff(
                         // Graceful fallback: open workspace in Codex Desktop App with clipboard populated
                         let mut cmd = Command::new(&codex_bin);
                         cmd.arg("app");
-                        if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
+                        if let Some(ws) = resolved_cwd.as_deref() {
                             cmd.arg(ws);
                         }
                         let _ = cmd.status();
@@ -142,7 +212,7 @@ pub async fn launch_handoff(
             } else {
                 "Continue the task from the handoff brief."
             };
-            let shell_cmd = build_cli_shell_command(workspace_path, &codex_bin, &[prompt]);
+            let shell_cmd = build_cli_shell_command(resolved_cwd.as_deref(), &codex_bin, &[prompt]);
             open_in_macos_terminal(&shell_cmd, settings.terminal)?;
             Ok(LaunchResult {
                 launched: true,
@@ -439,5 +509,41 @@ mod tests {
         );
         assert!(cmd.contains("cd '/Users/demo/my '\\''app'\\'''"));
         assert!(cmd.contains("claude 'Read .ctxbaton/handoff.md'"));
+    }
+
+    #[test]
+    fn test_resolve_target_cwd_preserves_workspace_and_routes_scratch() {
+        let fake_home = tempfile::tempdir().unwrap();
+        assert_eq!(
+            sanitize_slug("Connect Local iPhone Scanning"),
+            "connect-local-iphone-scanning"
+        );
+        assert!(sanitize_slug("清理本机存储空间").starts_with("handoff-"));
+
+        let codex_scratch = resolve_target_cwd_in_home(
+            fake_home.path(),
+            HandoffTarget::Codex,
+            None,
+            "Connect Local iPhone",
+        );
+        assert!(codex_scratch.as_deref().unwrap_or("").contains("/Documents/Codex/"));
+
+        let cc_scratch = resolve_target_cwd_in_home(
+            fake_home.path(),
+            HandoffTarget::ClaudeCode,
+            None,
+            "Connect Local iPhone",
+        );
+        assert!(cc_scratch.as_deref().unwrap_or("").contains("/.claude/scratch/"));
+
+        // Verify real existing workspace is preserved verbatim
+        let real_ws = std::env::current_dir().unwrap();
+        let kept = resolve_target_cwd_in_home(
+            fake_home.path(),
+            HandoffTarget::Codex,
+            real_ws.to_str(),
+            "Some task",
+        );
+        assert_eq!(kept.as_deref(), real_ws.to_str());
     }
 }

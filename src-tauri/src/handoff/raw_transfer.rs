@@ -12,8 +12,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::handoff::launcher::{launch_raw_resume_in_terminal, resolve_codex_binary};
+use crate::handoff::launcher::{
+    launch_raw_resume_in_terminal, resolve_codex_binary, resolve_target_cwd,
+};
 use crate::handoff::settings::TerminalPreference;
+use crate::handoff::HandoffTarget;
 use crate::ucf::{truncate_utf8, EventRole, SessionDetail};
 
 const MAX_RAW_TURNS: usize = 60;
@@ -366,13 +369,27 @@ pub fn execute_raw_transfer(
     terminal: TerminalPreference,
 ) -> Result<RawTransferResult, String> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let handoff_target = match target {
+        RawTarget::ClaudeCode => HandoffTarget::ClaudeCode,
+        RawTarget::Codex => HandoffTarget::Codex,
+    };
+    let effective_ws = resolve_target_cwd(
+        handoff_target,
+        detail.session.workspace_path.as_deref(),
+        &detail.session.title,
+    );
+    let mut detail_for_export = detail.clone();
+    if effective_ws.is_some() {
+        detail_for_export.session.workspace_path = effective_ws.clone();
+    }
+
     let mut res = match target {
-        RawTarget::ClaudeCode => export_to_claude_code_in(&home.join(".claude"), detail)?,
-        RawTarget::Codex => export_to_codex_in(&home.join(".codex"), detail)?,
+        RawTarget::ClaudeCode => export_to_claude_code_in(&home.join(".claude"), &detail_for_export)?,
+        RawTarget::Codex => export_to_codex_in(&home.join(".codex"), &detail_for_export)?,
     };
 
     if launch_now {
-        let ws = detail.session.workspace_path.as_deref();
+        let ws = effective_ws.as_deref();
         match target {
             RawTarget::ClaudeCode => {
                 launch_raw_resume_in_terminal(
