@@ -43,7 +43,7 @@ export const MESSAGES = {
     codexLaunchDesc: "自动在 Codex 桌面端创建带上下文的新会话并打开",
     agyLaunchDesc: "新建带交接上下文的会话",
     viewTranscriptLink: "查看原始对话 →",
-    sendToRelay: "去接力交接",
+    sendToRelay: "去交接",
     advancedRawToggle: "高级：原生 --resume 直译",
     searchRelayPlaceholder: "搜索会话或仓库……",
     progressTitle: "正在交接上下文",
