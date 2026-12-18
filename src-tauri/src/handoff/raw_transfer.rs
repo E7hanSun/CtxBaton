@@ -13,7 +13,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use crate::handoff::launcher::{
-    launch_raw_resume_in_terminal, resolve_codex_binary, resolve_target_cwd,
+    launch_raw_resume_in_terminal, resolve_claude_binary, resolve_codex_binary, resolve_target_cwd,
 };
 use crate::handoff::settings::TerminalPreference;
 use crate::handoff::HandoffTarget;
@@ -392,8 +392,9 @@ pub fn execute_raw_transfer(
         let ws = effective_ws.as_deref();
         match target {
             RawTarget::ClaudeCode => {
+                let claude_bin = resolve_claude_binary();
                 launch_raw_resume_in_terminal(
-                    "claude",
+                    &claude_bin,
                     &["--resume", &res.new_session_id],
                     ws,
                     terminal,
