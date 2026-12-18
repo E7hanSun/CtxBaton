@@ -1,0 +1,371 @@
+import { useEffect, useState } from "react";
+import { ArrowLeft, Check, Save } from "lucide-react";
+import { api } from "../lib/api";
+import { useI18n, type Locale } from "../i18n";
+import type { ThemeMode } from "../lib/theme";
+import type {
+  AppSettings,
+  LlmProvider,
+  TerminalPreference,
+} from "../types/ucf";
+
+interface SettingsViewProps {
+  theme: ThemeMode;
+  onThemeChange: (mode: ThemeMode) => void;
+  onBack: () => void;
+}
+
+const PROVIDER_DEFAULTS: Record<
+  LlmProvider,
+  { baseUrl: string; model: string; needsKey: boolean }
+> = {
+  none: { baseUrl: "", model: "", needsKey: false },
+  openai_compatible: {
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+    needsKey: true,
+  },
+  anthropic: {
+    baseUrl: "https://api.anthropic.com",
+    model: "claude-3-5-haiku-latest",
+    needsKey: true,
+  },
+  gemini: {
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    model: "gemini-2.5-flash",
+    needsKey: true,
+  },
+  ollama: {
+    baseUrl: "http://127.0.0.1:11434",
+    model: "qwen2.5-coder:7b",
+    needsKey: false,
+  },
+};
+
+export function SettingsView({
+  theme,
+  onThemeChange,
+  onBack,
+}: SettingsViewProps) {
+  const { locale, setLocale, t } = useI18n();
+  const [settings, setSettings] = useState<AppSettings>({
+    llm: { provider: "none", base_url: "", api_key: "", model: "" },
+    launcher: {
+      terminal: "auto",
+      antigravity_ls_address: "",
+      antigravity_csrf_token: "",
+    },
+  });
+  const [saving, setSaving] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    api
+      .getSettings()
+      .then(setSettings)
+      .catch((e) => setError(String(e)));
+  }, []);
+
+  const handleProviderChange = (provider: LlmProvider) => {
+    const def = PROVIDER_DEFAULTS[provider];
+    setSettings((prev) => ({
+      ...prev,
+      llm: {
+        ...prev.llm,
+        provider,
+        base_url: def.baseUrl,
+        model: def.model,
+      },
+    }));
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.saveSettings(settings);
+      setSaved(true);
+      setTimeout(() => setSaved(false), 1600);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const providerMeta = PROVIDER_DEFAULTS[settings.llm.provider];
+
+  return (
+    <div className="flex flex-1 flex-col overflow-hidden bg-[var(--bg)] select-text">
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-[var(--separator)] px-6 py-3.5">
+        <div className="flex items-center gap-3">
+          <button
+            onClick={onBack}
+            className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--separator)] bg-[var(--bg-2)] px-2.5 py-1 text-[12px] font-medium text-[var(--label)] hover:bg-[var(--bg-hover)]"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" />
+            {t("back")}
+          </button>
+          <div>
+            <h2 className="text-[14px] font-semibold text-[var(--label)]">
+              {t("settingsTitle")}
+            </h2>
+            <p className="text-[11.5px] text-[var(--label-2)]">
+              {t("settingsSubtitle")}
+            </p>
+          </div>
+        </div>
+
+        <button
+          onClick={handleSave}
+          disabled={saving}
+          className="inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--accent-fill)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90 disabled:opacity-50"
+        >
+          {saved ? (
+            <>
+              <Check className="h-3.5 w-3.5" />
+              {t("saved")}
+            </>
+          ) : (
+            <>
+              <Save className="h-3.5 w-3.5" />
+              {t("saveSettings")}
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Apple Grouped Settings Form */}
+      <div className="flex-1 overflow-y-auto px-6 py-5">
+        <div className="mx-auto max-w-2xl space-y-5 text-[12.5px]">
+          {error && (
+            <div className="rounded-[9px] border border-[var(--red)]/30 bg-[var(--red)]/10 px-3 py-2 text-[var(--red)]">
+              {error}
+            </div>
+          )}
+
+          {/* Appearance & Language */}
+          <section className="space-y-2">
+            <h3 className="text-[11.5px] font-semibold text-[var(--label-2)]">
+              {t("appearanceSection")}
+            </h3>
+            <div className="rounded-[12px] border border-[var(--separator)] bg-[var(--bg-2)] divide-y divide-[var(--separator)]">
+              <div className="flex items-center justify-between px-4 py-3">
+                <span className="text-[var(--label)]">{t("themeLabel")}</span>
+                <div className="inline-flex rounded-lg bg-[var(--fill-2)] p-0.5 text-[12px]">
+                  {(
+                    [
+                      { id: "system", label: t("themeSystem") },
+                      { id: "light", label: t("themeLight") },
+                      { id: "dark", label: t("themeDark") },
+                    ] as { id: ThemeMode; label: string }[]
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => onThemeChange(item.id)}
+                      className={`rounded-[6px] px-2.5 py-1 font-medium transition ${
+                        theme === item.id
+                          ? "bg-[var(--bg-elevated)] text-[var(--label)] shadow-xs"
+                          : "text-[var(--label-2)] hover:text-[var(--label)]"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between px-4 py-3">
+                <span className="text-[var(--label)]">{t("langLabel")}</span>
+                <div className="inline-flex rounded-lg bg-[var(--fill-2)] p-0.5 text-[12px]">
+                  {(
+                    [
+                      { id: "zh-Hans", label: "简体中文" },
+                      { id: "en", label: "English" },
+                    ] as { id: Locale; label: string }[]
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      onClick={() => setLocale(item.id)}
+                      className={`rounded-[6px] px-2.5 py-1 font-medium transition ${
+                        locale === item.id
+                          ? "bg-[var(--bg-elevated)] text-[var(--label)] shadow-xs"
+                          : "text-[var(--label-2)] hover:text-[var(--label)]"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* LLM */}
+          <section className="space-y-2">
+            <h3 className="text-[11.5px] font-semibold text-[var(--label-2)]">
+              {t("llmSection")}
+            </h3>
+            <div className="rounded-[12px] border border-[var(--separator)] bg-[var(--bg-2)] p-4 space-y-3">
+              <div>
+                <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                  {t("providerLabel")}
+                </label>
+                <select
+                  value={settings.llm.provider}
+                  onChange={(e) =>
+                    handleProviderChange(e.target.value as LlmProvider)
+                  }
+                  className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-2 text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option value="none">{t("providerNone")}</option>
+                  <option value="openai_compatible">{t("providerOpenai")}</option>
+                  <option value="anthropic">{t("providerAnthropic")}</option>
+                  <option value="gemini">{t("providerGemini")}</option>
+                  <option value="ollama">{t("providerOllama")}</option>
+                </select>
+              </div>
+
+              {settings.llm.provider !== "none" && (
+                <>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                        {t("modelLabel")}
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.llm.model}
+                        onChange={(e) =>
+                          setSettings((p) => ({
+                            ...p,
+                            llm: { ...p.llm, model: e.target.value },
+                          }))
+                        }
+                        placeholder={providerMeta.model}
+                        className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[12px] text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                        {t("baseUrlLabel")}
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.llm.base_url}
+                        onChange={(e) =>
+                          setSettings((p) => ({
+                            ...p,
+                            llm: { ...p.llm, base_url: e.target.value },
+                          }))
+                        }
+                        placeholder={providerMeta.baseUrl}
+                        className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[12px] text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {providerMeta.needsKey && (
+                    <div>
+                      <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                        {t("apiKeyLabel")}
+                      </label>
+                      <input
+                        type="password"
+                        value={settings.llm.api_key}
+                        onChange={(e) =>
+                          setSettings((p) => ({
+                            ...p,
+                            llm: { ...p.llm, api_key: e.target.value },
+                          }))
+                        }
+                        placeholder="sk-..."
+                        className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[12px] text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          </section>
+
+          {/* Launcher */}
+          <section className="space-y-2">
+            <h3 className="text-[11.5px] font-semibold text-[var(--label-2)]">
+              {t("launcherSection")}
+            </h3>
+            <div className="rounded-[12px] border border-[var(--separator)] bg-[var(--bg-2)] p-4 space-y-3">
+              <div>
+                <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                  {t("terminalLabel")}
+                </label>
+                <select
+                  value={settings.launcher.terminal}
+                  onChange={(e) =>
+                    setSettings((p) => ({
+                      ...p,
+                      launcher: {
+                        ...p.launcher,
+                        terminal: e.target.value as TerminalPreference,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-2 text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option value="auto">{t("terminalAuto")}</option>
+                  <option value="iterm">{t("terminalIterm")}</option>
+                  <option value="terminal">{t("terminalApple")}</option>
+                </select>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                    {t("agyLsAddr")}
+                  </label>
+                  <input
+                    type="text"
+                    value={settings.launcher.antigravity_ls_address}
+                    onChange={(e) =>
+                      setSettings((p) => ({
+                        ...p,
+                        launcher: {
+                          ...p.launcher,
+                          antigravity_ls_address: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="127.0.0.1:xxxxx"
+                    className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[12px] text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                    {t("agyCsrf")}
+                  </label>
+                  <input
+                    type="password"
+                    value={settings.launcher.antigravity_csrf_token}
+                    onChange={(e) =>
+                      setSettings((p) => ({
+                        ...p,
+                        launcher: {
+                          ...p.launcher,
+                          antigravity_csrf_token: e.target.value,
+                        },
+                      }))
+                    }
+                    placeholder="csrf-token"
+                    className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-1.5 font-mono text-[12px] text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                  />
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  );
+}

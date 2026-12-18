@@ -1,40 +1,32 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
-  AlertCircle,
-  ArrowRightLeft,
   Blocks,
-  Clock,
-  FileText,
-  FolderGit2,
-  GitBranch,
-  Layers,
-  MessageSquare,
   RefreshCw,
   Search,
   Settings,
-  Sparkles,
-  StickyNote,
-  Terminal,
-  Wrench,
   X,
-  Zap,
 } from "lucide-react";
 import { api } from "./lib/api";
+import { applyThemeMode, loadThemeMode, type ThemeMode } from "./lib/theme";
+import {
+  createTranslator,
+  detectInitialLocale,
+  I18nContext,
+  persistLocale,
+  type Locale,
+} from "./i18n";
+import { IdeBrandIcon } from "./components/BrandIcons";
 import {
   basename,
-  formatRelativeTime,
-  formatTokens,
+  formatRelativeTimeLocalized,
   SCRATCHPAD_WORKSPACE_ID,
-  ToolBadge,
-  ToolDot,
 } from "./components/ToolBadge";
-import { ConfigHubModal } from "./components/ConfigHubModal";
-import { HandoffModal } from "./components/HandoffModal";
-import { QuickHandoffPalette } from "./components/QuickHandoffPalette";
-import { SettingsModal } from "./components/SettingsModal";
+import { SessionPreview, type PreviewTab } from "./components/SessionPreview";
+import { ConfigHubView } from "./components/ConfigHubView";
+import { SettingsView } from "./components/SettingsView";
 import type {
-  Event,
+  HandoffTarget,
   SearchHit,
   Session,
   SessionDetail,
@@ -44,14 +36,43 @@ import type {
 } from "./types/ucf";
 import "./App.css";
 
-const TOOL_FILTERS: { id: SourceTool | null; label: string }[] = [
-  { id: null, label: "All Tools" },
-  { id: "claude_code", label: "Claude Code" },
-  { id: "codex", label: "Codex" },
-  { id: "antigravity", label: "Antigravity" },
+type ActiveScreen = "sessions" | "config" | "settings";
+
+const QUICK_LAUNCH_TARGETS: {
+  id: HandoffTarget;
+  tool: SourceTool;
+  label: string;
+  keyHint: string;
+}[] = [
+  { id: "claude_code", tool: "claude_code", label: "Claude", keyHint: "⌘1" },
+  { id: "codex", tool: "codex", label: "Codex", keyHint: "⌘2" },
+  { id: "antigravity", tool: "antigravity", label: "Antigravity", keyHint: "⌘3" },
 ];
 
 function App() {
+  const [locale, setLocaleState] = useState<Locale>(() => detectInitialLocale());
+  const [theme, setThemeState] = useState<ThemeMode>(() => loadThemeMode());
+
+  const setLocale = useCallback((next: Locale) => {
+    setLocaleState(next);
+    persistLocale(next);
+  }, []);
+
+  const setTheme = useCallback((next: ThemeMode) => {
+    setThemeState(next);
+    applyThemeMode(next);
+  }, []);
+
+  useEffect(() => {
+    persistLocale(locale);
+    applyThemeMode(theme);
+  }, [locale, theme]);
+
+  const t = useMemo(() => createTranslator(locale), [locale]);
+
+  const [screen, setScreen] = useState<ActiveScreen>("sessions");
+  const [previewTab, setPreviewTab] = useState<PreviewTab>("brief");
+
   const [syncing, setSyncing] = useState(false);
   const [syncSummary, setSyncSummary] = useState<SyncSummary | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -65,17 +86,18 @@ function App() {
 
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [activeTab, setActiveTab] = useState<"conversation" | "artifacts">(
-    "conversation"
-  );
-  const [showHandoff, setShowHandoff] = useState(false);
-  const [showQuickPalette, setShowQuickPalette] = useState(false);
-  const [showConfigHub, setShowConfigHub] = useState(false);
-  const [showSettings, setShowSettings] = useState(false);
-  const [showToolOutputs, setShowToolOutputs] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [launchingTarget, setLaunchingTarget] = useState<HandoffTarget | null>(null);
+  const [toast, setToast] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const rowRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
+
+  const showToast = useCallback((kind: "ok" | "err", text: string) => {
+    setToast({ kind, text });
+    window.setTimeout(() => {
+      setToast((cur) => (cur?.text === text ? null : cur));
+    }, 4500);
+  }, []);
 
   const loadListAndWorkspaces = useCallback(async () => {
     try {
@@ -95,80 +117,32 @@ function App() {
         prev && list.some((s) => s.id === prev) ? prev : (list[0]?.id ?? null)
       );
     } catch (e) {
-      setError(String(e));
+      showToast("err", String(e));
     }
-  }, [toolFilter, workspaceFilter]);
+  }, [toolFilter, workspaceFilter, showToast]);
 
   const handleSync = useCallback(async () => {
     setSyncing(true);
-    setError(null);
     try {
       const summary = await api.syncSessions();
       setSyncSummary(summary);
       await loadListAndWorkspaces();
     } catch (e) {
-      setError(String(e));
+      showToast("err", String(e));
     } finally {
       setSyncing(false);
     }
-  }, [loadListAndWorkspaces]);
+  }, [loadListAndWorkspaces, showToast]);
 
-  // Initial sync on mount
+  // Fast initial render from local SQLite + background sync
   useEffect(() => {
+    loadListAndWorkspaces();
     handleSync();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reload when filters change
   useEffect(() => {
     loadListAndWorkspaces();
-  }, [loadListAndWorkspaces]);
-
-  // Keyboard shortcuts: Cmd/Ctrl+K for search, Cmd/Ctrl+Shift+H for Quick Handoff
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        searchInputRef.current?.focus();
-      } else if (
-        (e.metaKey || e.ctrlKey) &&
-        e.shiftKey &&
-        e.key.toLowerCase() === "h"
-      ) {
-        e.preventDefault();
-        setShowQuickPalette((prev) => !prev);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  // Listen to backend file watcher & global shortcut / tray events
-  useEffect(() => {
-    let unlistenSync: (() => void) | null = null;
-    let unlistenQuick: (() => void) | null = null;
-
-    listen<SyncSummary>("ctxbaton://sessions-updated", (event) => {
-      setSyncSummary(event.payload);
-      loadListAndWorkspaces();
-    })
-      .then((fn) => {
-        unlistenSync = fn;
-      })
-      .catch(() => {});
-
-    listen("ctxbaton://quick-handoff", () => {
-      setShowQuickPalette(true);
-    })
-      .then((fn) => {
-        unlistenQuick = fn;
-      })
-      .catch(() => {});
-
-    return () => {
-      unlistenSync?.();
-      unlistenQuick?.();
-    };
   }, [loadListAndWorkspaces]);
 
   // Debounced FTS5 search
@@ -186,11 +160,11 @@ function App() {
           setSelectedId(hits[0].session.id);
         }
       } catch (e) {
-        setError(String(e));
+        showToast("err", String(e));
       }
-    }, 180);
+    }, 150);
     return () => clearTimeout(timer);
-  }, [searchQuery, toolFilter]);
+  }, [searchQuery, toolFilter, showToast]);
 
   // Load detail for selected session
   useEffect(() => {
@@ -200,14 +174,13 @@ function App() {
     }
     let cancelled = false;
     setLoadingDetail(true);
-    setActiveTab("conversation");
     api
       .getSessionDetail(selectedId, 300)
       .then((d) => {
         if (!cancelled) setDetail(d);
       })
       .catch((e) => {
-        if (!cancelled) setError(String(e));
+        if (!cancelled) showToast("err", String(e));
       })
       .finally(() => {
         if (!cancelled) setLoadingDetail(false);
@@ -215,7 +188,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedId]);
+  }, [selectedId, showToast]);
 
   const displayedItems = useMemo(() => {
     if (searchHits !== null) {
@@ -224,523 +197,484 @@ function App() {
     return sessions.map((s) => ({ session: s, snippet: null as string | null }));
   }, [searchHits, sessions]);
 
-  const visibleEvents = useMemo(() => {
-    if (!detail) return [];
-    if (showToolOutputs) return detail.events;
-    return detail.events.filter(
-      (e) => e.role !== "tool" || e.tool_name !== "tool_output" || e.is_error
-    );
-  }, [detail, showToolOutputs]);
+  const activeSession = useMemo(
+    () => displayedItems.find((x) => x.session.id === selectedId)?.session ?? null,
+    [displayedItems, selectedId]
+  );
+
+  // Instant one-keystroke Handoff & Launch (Raycast style)
+  const handleInstantLaunch = useCallback(
+    async (target: HandoffTarget) => {
+      if (!activeSession || launchingTarget) return;
+      setLaunchingTarget(target);
+      try {
+        const pkg = await api.generateHandoff(activeSession.id, {
+          target,
+          include_git_snapshot: true,
+          include_artifacts: true,
+          max_recent_turns: 12,
+          custom_next_step: null,
+          use_llm: false,
+        });
+        const res = await api.launchHandoffTarget({
+          target,
+          workspacePath: activeSession.workspace_path,
+          title: activeSession.title,
+          markdown: pkg.markdown,
+        });
+        showToast("ok", res.message);
+      } catch (e) {
+        showToast("err", String(e));
+      } finally {
+        setLaunchingTarget(null);
+      }
+    },
+    [activeSession, launchingTarget, showToast]
+  );
+
+  // Listen to backend watcher & Cmd+Shift+H global shortcut
+  useEffect(() => {
+    let unlistenSync: (() => void) | null = null;
+    let unlistenQuick: (() => void) | null = null;
+
+    listen<SyncSummary>("ctxbaton://sessions-updated", (event) => {
+      setSyncSummary(event.payload);
+      loadListAndWorkspaces();
+    })
+      .then((fn) => {
+        unlistenSync = fn;
+      })
+      .catch(() => {});
+
+    listen("ctxbaton://quick-handoff", () => {
+      setScreen("sessions");
+      setPreviewTab("brief");
+      setTimeout(() => {
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      }, 30);
+    })
+      .then((fn) => {
+        unlistenQuick = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      unlistenSync?.();
+      unlistenQuick?.();
+    };
+  }, [loadListAndWorkspaces]);
+
+  // Keyboard-first Raycast navigation
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const targetEl = e.target as HTMLElement | null;
+      const inTextarea = targetEl?.tagName === "TEXTAREA";
+      const inTextInput =
+        targetEl?.tagName === "INPUT" && targetEl !== searchInputRef.current;
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setScreen("sessions");
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+        return;
+      }
+
+      if (e.key === "Escape") {
+        if (screen !== "sessions") {
+          setScreen("sessions");
+          return;
+        }
+        if (previewTab === "handoff") {
+          setPreviewTab("brief");
+          return;
+        }
+        if (searchQuery) {
+          setSearchQuery("");
+          return;
+        }
+      }
+
+      if (screen !== "sessions" || inTextarea || inTextInput) return;
+
+      // Cmd+1 / Cmd+2 / Cmd+3 -> Instant handoff launch
+      if (e.metaKey || e.ctrlKey) {
+        if (e.key === "1") {
+          e.preventDefault();
+          handleInstantLaunch("claude_code");
+          return;
+        }
+        if (e.key === "2") {
+          e.preventDefault();
+          handleInstantLaunch("codex");
+          return;
+        }
+        if (e.key === "3") {
+          e.preventDefault();
+          handleInstantLaunch("antigravity");
+          return;
+        }
+      }
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        if (displayedItems.length === 0) return;
+        e.preventDefault();
+        const curIdx = displayedItems.findIndex(
+          (x) => x.session.id === selectedId
+        );
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx =
+          curIdx < 0
+            ? 0
+            : (curIdx + delta + displayedItems.length) % displayedItems.length;
+        const nextId = displayedItems[nextIdx].session.id;
+        setSelectedId(nextId);
+        rowRefs.current
+          .get(nextId)
+          ?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+        return;
+      }
+
+      if (e.key === "Tab" && !e.shiftKey) {
+        e.preventDefault();
+        setPreviewTab((prev) => (prev === "handoff" ? "brief" : "handoff"));
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    displayedItems,
+    selectedId,
+    screen,
+    previewTab,
+    searchQuery,
+    handleInstantLaunch,
+  ]);
+
+  const i18nValue = useMemo(
+    () => ({ locale, setLocale, t }),
+    [locale, setLocale, t]
+  );
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-slate-950 text-slate-100 select-none">
-      {/* Left Sidebar: Sources & Workspaces */}
-      <aside className="flex w-60 shrink-0 flex-col border-r border-slate-800/80 bg-slate-950">
-        <div className="flex items-center justify-between border-b border-slate-800/80 px-4 py-3.5">
-          <div className="flex items-center gap-2">
-            <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-500/20 text-indigo-400 border border-indigo-500/30">
-              <ArrowRightLeft className="h-4 w-4" />
-            </div>
-            <div>
-              <div className="text-sm font-semibold tracking-tight text-white">
-                CtxBaton
-              </div>
-              <div className="text-[10px] text-slate-500">
-                Cross-IDE Context Hub
-              </div>
-            </div>
+    <I18nContext.Provider value={i18nValue}>
+      <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--label)] select-none">
+        {/* Unified macOS Overlay Command Bar (52px) */}
+        <header
+          data-tauri-drag-region
+          className="flex h-[52px] shrink-0 items-center gap-2.5 border-b border-[var(--separator)] bg-[var(--glass-bg)] backdrop-blur-xl pl-[78px] pr-3.5"
+        >
+          {/* Raycast-style borderless unified search */}
+          <div className="relative flex flex-1 items-center min-w-0">
+            <Search className="pointer-events-none h-4 w-4 shrink-0 text-[var(--label-3)]" />
+            <input
+              ref={searchInputRef}
+              autoFocus
+              type="text"
+              value={searchQuery}
+              onFocus={() => screen !== "sessions" && setScreen("sessions")}
+              onChange={(e) => {
+                if (screen !== "sessions") setScreen("sessions");
+                setSearchQuery(e.target.value);
+              }}
+              placeholder={t("searchPlaceholder")}
+              className="w-full bg-transparent pl-2.5 pr-7 py-1.5 text-[14px] text-[var(--label)] placeholder:text-[var(--placeholder)] focus:outline-none"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => setSearchQuery("")}
+                className="absolute right-1 rounded p-0.5 text-[var(--label-3)] hover:text-[var(--label)]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
-          <div className="flex items-center gap-1">
+
+          {/* Authentic IDE Source Segmented Filter */}
+          <div className="inline-flex shrink-0 items-center rounded-[8px] bg-[var(--fill-2)] p-0.5">
             <button
-              onClick={() => setShowQuickPalette(true)}
-              title="Quick Handoff (⌘⇧H)"
-              className="rounded-lg border border-indigo-500/30 bg-indigo-500/15 p-1.5 text-indigo-300 hover:bg-indigo-500/25 hover:text-white"
+              onClick={() => {
+                setScreen("sessions");
+                setToolFilter(null);
+              }}
+              className={`rounded-[6px] px-2 py-1 text-[11.5px] font-medium transition ${
+                toolFilter === null && screen === "sessions"
+                  ? "bg-[var(--bg-elevated)] text-[var(--label)] shadow-xs"
+                  : "text-[var(--label-2)] hover:text-[var(--label)]"
+              }`}
             >
-              <Zap className="h-3.5 w-3.5" />
+              {t("allSources")}
             </button>
+            {(["claude_code", "codex", "antigravity"] as SourceTool[]).map(
+              (tool) => {
+                const active = toolFilter === tool && screen === "sessions";
+                return (
+                  <button
+                    key={tool}
+                    onClick={() => {
+                      setScreen("sessions");
+                      setToolFilter(active ? null : tool);
+                    }}
+                    title={
+                      tool === "claude_code"
+                        ? "Claude Code"
+                        : tool === "codex"
+                          ? "OpenAI Codex"
+                          : "Google Antigravity"
+                    }
+                    className={`inline-flex items-center justify-center rounded-[6px] px-2 py-1 transition ${
+                      active
+                        ? "bg-[var(--bg-elevated)] shadow-xs"
+                        : "opacity-65 hover:opacity-100"
+                    }`}
+                  >
+                    <IdeBrandIcon tool={tool} size={14} />
+                  </button>
+                );
+              }
+            )}
+          </div>
+
+          {/* Compact Workspace Picker */}
+          <select
+            value={workspaceFilter ?? ""}
+            onChange={(e) => {
+              setScreen("sessions");
+              setWorkspaceFilter(e.target.value || null);
+            }}
+            className="max-w-[148px] shrink-0 truncate rounded-[7px] border border-[var(--separator)] bg-[var(--bg)] px-2 py-1 text-[11.5px] text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+          >
+            <option value="">{t("allWorkspaces")}</option>
+            {workspaces.map((ws) => (
+              <option key={ws.workspace_path} value={ws.workspace_path}>
+                {ws.workspace_path === SCRATCHPAD_WORKSPACE_ID
+                  ? `${t("scratchpad")} (${ws.session_count})`
+                  : `${basename(ws.workspace_path)} (${ws.session_count})`}
+              </option>
+            ))}
+          </select>
+
+          {/* Quiet utility buttons */}
+          <div className="flex shrink-0 items-center gap-1 border-l border-[var(--separator)] pl-2">
             <button
-              onClick={() => setShowConfigHub(true)}
-              title="Config Hub (Rules & MCP Sync)"
-              className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white"
+              onClick={() =>
+                setScreen((s) => (s === "config" ? "sessions" : "config"))
+              }
+              title={t("configHub")}
+              className={`rounded-[7px] p-1.5 transition ${
+                screen === "config"
+                  ? "bg-[var(--bg-selected)] text-[var(--accent-text)]"
+                  : "text-[var(--label-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--label)]"
+              }`}
             >
               <Blocks className="h-3.5 w-3.5" />
             </button>
             <button
-              onClick={() => setShowSettings(true)}
-              title="Settings (LLM & Launcher)"
-              className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white"
+              onClick={() =>
+                setScreen((s) => (s === "settings" ? "sessions" : "settings"))
+              }
+              title={t("settings")}
+              className={`rounded-[7px] p-1.5 transition ${
+                screen === "settings"
+                  ? "bg-[var(--bg-selected)] text-[var(--accent-text)]"
+                  : "text-[var(--label-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--label)]"
+              }`}
             >
               <Settings className="h-3.5 w-3.5" />
             </button>
             <button
               onClick={handleSync}
               disabled={syncing}
-              title="Re-scan local IDE sessions"
-              className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white disabled:opacity-50"
+              title={t("syncNow")}
+              className="rounded-[7px] p-1.5 text-[var(--label-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--label)] disabled:opacity-40"
             >
-              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+              <RefreshCw
+                className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`}
+              />
+            </button>
+            <button
+              onClick={() => setLocale(locale === "zh-Hans" ? "en" : "zh-Hans")}
+              className="rounded-[7px] px-1.5 py-1 text-[11px] font-medium text-[var(--label-2)] hover:bg-[var(--bg-hover)] hover:text-[var(--label)]"
+            >
+              {t("languageToggle")}
             </button>
           </div>
-        </div>
+        </header>
 
-        {/* Source Filters */}
-        <div className="border-b border-slate-800/80 p-3 space-y-1">
-          <div className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-            Sources
-          </div>
-          {TOOL_FILTERS.map((f) => {
-            const count =
-              f.id === null
-                ? syncSummary?.total_sessions
-                : f.id === "claude_code"
-                  ? syncSummary?.claude_code_count
-                  : f.id === "codex"
-                    ? syncSummary?.codex_count
-                    : syncSummary?.antigravity_count;
-            const active = toolFilter === f.id;
-            return (
-              <button
-                key={f.label}
-                onClick={() => setToolFilter(f.id)}
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-                  active
-                    ? "bg-indigo-500/15 text-indigo-300 border border-indigo-500/30"
-                    : "text-slate-400 hover:bg-slate-900 hover:text-slate-200 border border-transparent"
-                }`}
-              >
-                <span className="flex items-center gap-2">
-                  {f.id ? (
-                    <ToolDot tool={f.id} />
-                  ) : (
-                    <Layers className="h-3.5 w-3.5 text-slate-500" />
-                  )}
-                  {f.label}
-                </span>
-                {count !== undefined && (
-                  <span className="text-[11px] text-slate-500">{count}</span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Workspaces */}
-        <div className="flex-1 overflow-y-auto p-3 space-y-1">
-          <div className="flex items-center justify-between px-2 pb-1">
-            <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              Workspaces ({workspaces.length})
-            </span>
-            {workspaceFilter && (
-              <button
-                onClick={() => setWorkspaceFilter(null)}
-                className="text-[10px] text-indigo-400 hover:text-indigo-300"
-              >
-                Clear
-              </button>
-            )}
-          </div>
-          {workspaces.map((ws) => {
-            const active = workspaceFilter === ws.workspace_path;
-            const isScratch = ws.workspace_path === SCRATCHPAD_WORKSPACE_ID;
-            return (
-              <button
-                key={ws.workspace_path}
-                onClick={() =>
-                  setWorkspaceFilter(active ? null : ws.workspace_path)
-                }
-                title={
-                  isScratch
-                    ? "Temporary & non-project sessions (e.g. Documents/Codex, /tmp, /)"
-                    : ws.workspace_path
-                }
-                className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
-                  active
-                    ? "bg-slate-800 text-white"
-                    : isScratch
-                      ? "text-slate-500 hover:bg-slate-900 hover:text-slate-300 border-t border-slate-800/70 mt-2 pt-2.5 rounded-t-none"
-                      : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
-                }`}
-              >
-                <span className="flex items-center gap-2 min-w-0">
-                  {isScratch ? (
-                    <StickyNote className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                  ) : (
-                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                  )}
-                  <span className={`truncate ${isScratch ? "italic" : ""}`}>
-                    {basename(ws.workspace_path)}
-                  </span>
-                </span>
-                <span className="flex items-center gap-1 shrink-0 ml-2">
-                  {ws.tools.map((t) => (
-                    <ToolDot key={t} tool={t} />
-                  ))}
-                  <span className="text-[10px] text-slate-500 ml-1">
-                    {ws.session_count}
-                  </span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Sync Footer */}
-        <div className="border-t border-slate-800/80 px-4 py-2.5 text-[11px] text-slate-500 flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-            {syncing
-              ? "Indexing..."
-              : syncSummary
-                ? `Live · ${syncSummary.total_sessions}`
-                : "Live"}
-          </span>
-          {syncSummary && !syncing && (
-            <span>{syncSummary.duration_ms}ms</span>
-          )}
-        </div>
-      </aside>
-
-      {/* Middle Column: Search & Session Timeline */}
-      <section className="flex w-[352px] shrink-0 flex-col border-r border-slate-800/80 bg-slate-900/40">
-        <div className="border-b border-slate-800/80 p-3">
-          <div className="relative">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-500" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="FTS5 search sessions... (⌘K)"
-              className="w-full rounded-lg border border-slate-800 bg-slate-950 py-2 pl-8 pr-8 text-xs text-slate-200 placeholder:text-slate-500 focus:border-indigo-500 focus:outline-none"
-            />
-            {searchQuery && (
-              <button
-                onClick={() => setSearchQuery("")}
-                className="absolute right-2.5 top-2.5 text-slate-500 hover:text-slate-300"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
-          {error && (
-            <div className="mt-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-300">
-              {error}
-            </div>
-          )}
-        </div>
-
-        <div className="flex-1 overflow-y-auto divide-y divide-slate-800/60">
-          {displayedItems.length === 0 ? (
-            <div className="p-8 text-center text-xs text-slate-500">
-              {syncing ? "Scanning local IDE sessions..." : "No sessions found."}
-            </div>
-          ) : (
-            displayedItems.map(({ session, snippet }) => {
-              const selected = session.id === selectedId;
-              return (
-                <button
-                  key={session.id}
-                  onClick={() => setSelectedId(session.id)}
-                  className={`block w-full px-4 py-3 text-left transition ${
-                    selected
-                      ? "bg-indigo-500/10 border-l-2 border-l-indigo-400"
-                      : "hover:bg-slate-800/40 border-l-2 border-l-transparent"
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2 mb-1">
-                    <ToolBadge tool={session.source_tool} compact />
-                    <span className="inline-flex items-center gap-1 text-[10px] text-slate-500">
-                      <Clock className="h-2.5 w-2.5" />
-                      {formatRelativeTime(session.updated_at)}
-                    </span>
-                  </div>
-                  <div className="text-xs font-medium text-slate-100 line-clamp-2 leading-snug">
-                    {session.title}
-                  </div>
-                  {snippet ? (
-                    <div
-                      className="mt-1.5 text-[11px] text-slate-400 line-clamp-2 [&>mark]:bg-indigo-500/30 [&>mark]:text-indigo-200 [&>mark]:rounded [&>mark]:px-0.5"
-                      dangerouslySetInnerHTML={{ __html: snippet }}
-                    />
-                  ) : (
-                    <div className="mt-1.5 flex items-center gap-2 text-[10px] text-slate-500 truncate">
-                      <span className="truncate">
-                        {basename(session.workspace_path)}
-                      </span>
-                      {session.token_estimate > 0 && (
-                        <span>· {formatTokens(session.token_estimate)}</span>
-                      )}
-                      {session.is_archived && (
-                        <span className="rounded bg-slate-800 px-1 py-0.5 text-[9px] text-slate-400">
-                          archived
-                        </span>
-                      )}
-                    </div>
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
-      </section>
-
-      {/* Right Column: Session Inspector */}
-      <main className="flex flex-1 flex-col overflow-hidden bg-slate-950 select-text">
-        {!detail ? (
-          <div className="flex flex-1 flex-col items-center justify-center text-slate-500 gap-2">
-            <MessageSquare className="h-8 w-8 text-slate-700" />
-            <p className="text-sm">
-              {loadingDetail
-                ? "Loading session detail..."
-                : "Select a session to inspect or hand off"}
-            </p>
-          </div>
+        {/* Main Canvas: Zero Modal Overlays */}
+        {screen === "config" ? (
+          <ConfigHubView
+            workspaces={workspaces}
+            initialWorkspace={
+              workspaceFilter ?? detail?.session.workspace_path ?? null
+            }
+            onBack={() => setScreen("sessions")}
+          />
+        ) : screen === "settings" ? (
+          <SettingsView
+            theme={theme}
+            onThemeChange={setTheme}
+            onBack={() => setScreen("sessions")}
+          />
         ) : (
-          <>
-            {/* Session Header */}
-            <header className="border-b border-slate-800/80 px-6 py-4 bg-slate-900/30">
-              <div className="flex items-start justify-between gap-4">
-                <div className="min-w-0 space-y-1.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <ToolBadge tool={detail.session.source_tool} />
-                    {detail.session.model && (
-                      <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[11px] font-mono text-slate-300">
-                        {detail.session.model}
-                      </span>
-                    )}
-                    {detail.session.git_branch && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-slate-800/80 px-2 py-0.5 text-[11px] text-slate-300">
-                        <GitBranch className="h-3 w-3 text-slate-400" />
-                        {detail.session.git_branch}
-                      </span>
-                    )}
-                    {detail.session.token_estimate > 0 && (
-                      <span className="text-[11px] text-slate-400">
-                        {formatTokens(detail.session.token_estimate)}
-                      </span>
-                    )}
+          <div className="flex flex-1 overflow-hidden">
+            {/* Left Command List (340px) */}
+            <aside className="flex w-[340px] shrink-0 flex-col border-r border-[var(--separator)] bg-[var(--bg-2)]/55">
+              <div className="flex-1 overflow-y-auto px-2 py-2 space-y-0.5">
+                {displayedItems.length === 0 ? (
+                  <div className="px-4 py-10 text-center text-[12.5px] text-[var(--label-3)]">
+                    {syncing ? t("scanningSessions") : t("emptySessions")}
                   </div>
-                  <h1 className="text-base font-semibold text-white leading-snug">
-                    {detail.session.title}
-                  </h1>
-                  {detail.session.workspace_path && (
-                    <div className="text-[11px] font-mono text-slate-500 truncate">
-                      {detail.session.workspace_path}
-                    </div>
-                  )}
-                </div>
+                ) : (
+                  displayedItems.map(({ session, snippet }) => {
+                    const selected = session.id === selectedId;
+                    return (
+                      <button
+                        key={session.id}
+                        ref={(el) => {
+                          if (el) rowRefs.current.set(session.id, el);
+                          else rowRefs.current.delete(session.id);
+                        }}
+                        onClick={() => {
+                          setSelectedId(session.id);
+                          if (previewTab === "handoff") setPreviewTab("brief");
+                        }}
+                        className={`flex w-full items-start gap-2.5 rounded-[9px] px-2.5 py-2 text-left transition ${
+                          selected
+                            ? "bg-[var(--bg-selected)]"
+                            : "hover:bg-[var(--bg-hover)]"
+                        }`}
+                      >
+                        <div className="mt-0.5 shrink-0">
+                          <IdeBrandIcon tool={session.source_tool} size={15} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <span
+                              className={`truncate text-[13px] font-medium ${
+                                selected
+                                  ? "text-[var(--label)]"
+                                  : "text-[var(--label)]"
+                              }`}
+                            >
+                              {session.title}
+                            </span>
+                            <span className="shrink-0 text-[10.5px] text-[var(--label-3)]">
+                              {formatRelativeTimeLocalized(session.updated_at, t)}
+                            </span>
+                          </div>
 
-                <button
-                  onClick={() => setShowHandoff(true)}
-                  className="shrink-0 inline-flex items-center gap-2 rounded-xl bg-indigo-500 px-4 py-2 text-xs font-semibold text-white shadow-lg shadow-indigo-500/20 hover:bg-indigo-400 transition"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  Smart Handoff
-                </button>
-              </div>
-
-              {/* Sub-tabs */}
-              <div className="mt-4 flex items-center justify-between">
-                <div className="flex items-center gap-1">
-                  <button
-                    onClick={() => setActiveTab("conversation")}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      activeTab === "conversation"
-                        ? "bg-slate-800 text-white"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <MessageSquare className="h-3.5 w-3.5" />
-                    Conversation ({visibleEvents.length})
-                  </button>
-                  <button
-                    onClick={() => setActiveTab("artifacts")}
-                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
-                      activeTab === "artifacts"
-                        ? "bg-slate-800 text-white"
-                        : "text-slate-400 hover:text-slate-200"
-                    }`}
-                  >
-                    <FileText className="h-3.5 w-3.5" />
-                    Artifacts ({detail.artifacts.length})
-                  </button>
-                </div>
-
-                {activeTab === "conversation" && (
-                  <label className="flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={showToolOutputs}
-                      onChange={(e) => setShowToolOutputs(e.target.checked)}
-                      className="rounded border-slate-700 bg-slate-800 accent-indigo-500"
-                    />
-                    Show raw tool outputs
-                  </label>
+                          {snippet ? (
+                            <div
+                              className="cb-snippet mt-0.5 text-[11.5px] text-[var(--label-2)] line-clamp-2"
+                              dangerouslySetInnerHTML={{ __html: snippet }}
+                            />
+                          ) : (
+                            <div className="mt-0.5 flex items-center gap-1.5 text-[11.5px] text-[var(--label-2)] truncate">
+                              <span className="truncate">
+                                {basename(
+                                  session.workspace_path,
+                                  t("scratchpad"),
+                                  t("noWorkspace")
+                                )}
+                              </span>
+                              {session.git_branch && (
+                                <span className="truncate text-[var(--label-3)]">
+                                  · {session.git_branch}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </button>
+                    );
+                  })
                 )}
               </div>
-            </header>
+            </aside>
 
-            {/* Body */}
-            <div className="flex-1 overflow-y-auto p-6">
-              {loadingDetail ? (
-                <div className="text-xs text-slate-500">Loading events...</div>
-              ) : activeTab === "conversation" ? (
-                <div className="space-y-4 max-w-4xl">
-                  {visibleEvents.length === 0 ? (
-                    <div className="text-xs text-slate-500">
-                      No conversation events available in this session file.
-                    </div>
-                  ) : (
-                    visibleEvents.map((ev) => (
-                      <EventCard key={ev.seq} event={ev} />
-                    ))
-                  )}
-                </div>
-              ) : (
-                <div className="space-y-4 max-w-4xl">
-                  {detail.artifacts.length === 0 ? (
-                    <div className="text-xs text-slate-500">
-                      No Markdown artifacts detected for this session.
-                    </div>
-                  ) : (
-                    detail.artifacts.map((art) => (
-                      <div
-                        key={art.path}
-                        className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2"
-                      >
-                        <div className="flex items-center justify-between">
-                          <div className="text-sm font-semibold text-white">
-                            {art.name}
-                          </div>
-                          <span className="text-[11px] font-mono text-slate-500 truncate max-w-md">
-                            {art.path}
-                          </span>
-                        </div>
-                        {art.summary && (
-                          <p className="text-xs text-indigo-300">{art.summary}</p>
-                        )}
-                        {art.content_preview && (
-                          <pre className="mt-2 max-h-80 overflow-auto rounded-lg bg-slate-950 p-3 text-xs font-mono text-slate-300 whitespace-pre-wrap">
-                            {art.content_preview}
-                          </pre>
-                        )}
-                      </div>
-                    ))
-                  )}
-                </div>
-              )}
-            </div>
-          </>
+            {/* Right Intelligence Card / Transcript / Handoff Canvas */}
+            <SessionPreview
+              detail={detail}
+              loading={loadingDetail}
+              activeTab={previewTab}
+              onTabChange={setPreviewTab}
+              onOpenSettings={() => setScreen("settings")}
+            />
+          </div>
         )}
-      </main>
 
-      {showHandoff && detail && (
-        <HandoffModal
-          session={detail.session}
-          onClose={() => setShowHandoff(false)}
-          onOpenSettings={() => setShowSettings(true)}
-        />
-      )}
-
-      {showQuickPalette && (
-        <QuickHandoffPalette
-          sessions={sessions}
-          onClose={() => setShowQuickPalette(false)}
-          onOpenStudio={(s) => {
-            setSelectedId(s.id);
-            setShowHandoff(true);
-          }}
-        />
-      )}
-
-      {showConfigHub && (
-        <ConfigHubModal
-          workspaces={workspaces}
-          initialWorkspace={
-            workspaceFilter ?? detail?.session.workspace_path ?? null
-          }
-          onClose={() => setShowConfigHub(false)}
-        />
-      )}
-
-      {showSettings && (
-        <SettingsModal onClose={() => setShowSettings(false)} />
-      )}
-    </div>
-  );
-}
-
-function EventCard({ event }: { event: Event }) {
-  if (event.role === "user") {
-    return (
-      <div className="rounded-xl border border-indigo-500/20 bg-indigo-500/10 p-4">
-        <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-indigo-300">
-          User
-        </div>
-        <div className="text-xs leading-relaxed text-slate-100 whitespace-pre-wrap break-words">
-          {event.content}
-        </div>
-      </div>
-    );
-  }
-
-  if (event.role === "assistant") {
-    return (
-      <div className="rounded-xl border border-slate-800 bg-slate-900/70 p-4">
-        <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">
-          Assistant
-        </div>
-        <div className="text-xs leading-relaxed text-slate-200 whitespace-pre-wrap break-words">
-          {event.content}
-        </div>
-      </div>
-    );
-  }
-
-  if (event.role === "tool") {
-    return (
-      <div
-        className={`rounded-lg border px-3.5 py-2.5 text-xs ${
-          event.is_error
-            ? "border-rose-500/30 bg-rose-500/10 text-rose-200"
-            : "border-slate-800/80 bg-slate-900/40 text-slate-400"
-        }`}
-      >
-        <div className="flex items-center gap-2 font-mono text-[11px]">
-          {event.is_error ? (
-            <AlertCircle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-          ) : event.tool_kind?.kind === "run_command" ? (
-            <Terminal className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-          ) : (
-            <Wrench className="h-3.5 w-3.5 text-slate-500 shrink-0" />
-          )}
-          <span className="font-semibold text-slate-300">
-            {event.tool_name || "tool"}
-          </span>
-          {event.tool_kind && (
-            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
-              {event.tool_kind.kind}
+        {/* Bottom Raycast-style Persistent Action Bar (44px) */}
+        <footer className="flex h-[44px] shrink-0 items-center justify-between gap-3 border-t border-[var(--separator)] bg-[var(--glass-bg)] backdrop-blur-xl px-4 text-[11.5px]">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="inline-flex items-center gap-1.5 text-[var(--label-2)] shrink-0">
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  syncing ? "bg-[var(--orange)]" : "bg-[var(--green)]"
+                }`}
+              />
+              {syncing
+                ? t("indexing")
+                : syncSummary
+                  ? `${t("liveStatus")} · ${t("sessionsCount", {
+                      n: syncSummary.total_sessions,
+                    })}`
+                  : t("liveStatus")}
             </span>
-          )}
-        </div>
-        {event.tool_input && (
-          <pre className="mt-1.5 overflow-x-auto text-[11px] font-mono text-slate-400 whitespace-pre-wrap break-all">
-            {event.tool_input}
-          </pre>
-        )}
-        {event.tool_name === "tool_output" && (
-          <pre className="mt-1.5 max-h-48 overflow-auto text-[11px] font-mono whitespace-pre-wrap break-all">
-            {event.content}
-          </pre>
-        )}
-      </div>
-    );
-  }
 
-  return (
-    <div className="rounded-lg border border-slate-800 bg-slate-900/30 px-3.5 py-2 text-[11px] text-slate-400">
-      {event.content}
-    </div>
+            {toast ? (
+              <span
+                className={`truncate font-medium ${
+                  toast.kind === "err"
+                    ? "text-[var(--red)]"
+                    : "text-[var(--green)]"
+                }`}
+              >
+                {toast.text}
+              </span>
+            ) : (
+              screen === "sessions" && (
+                <div className="hidden md:flex items-center gap-2.5 text-[var(--label-3)]">
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className="mac-kbd">↑</kbd>
+                    <kbd className="mac-kbd">↓</kbd>
+                    {t("shortcutNavigate")}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <kbd className="mac-kbd">Tab</kbd>
+                    {t("shortcutHandoff")}
+                  </span>
+                </div>
+              )
+            )}
+          </div>
+
+          {screen === "sessions" && activeSession && (
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="text-[var(--label-3)] mr-0.5 hidden sm:inline">
+                {t("handoffTo")}
+              </span>
+              {QUICK_LAUNCH_TARGETS.map((item) => (
+                <button
+                  key={item.id}
+                  disabled={launchingTarget !== null}
+                  onClick={() => handleInstantLaunch(item.id)}
+                  className="inline-flex items-center gap-1.5 rounded-[7px] border border-[var(--separator)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--label)] hover:border-[var(--accent)] transition disabled:opacity-45"
+                >
+                  <IdeBrandIcon tool={item.tool} size={13} />
+                  <span>
+                    {launchingTarget === item.id ? "…" : item.label}
+                  </span>
+                  <kbd className="mac-kbd ml-0.5">{item.keyHint}</kbd>
+                </button>
+              ))}
+            </div>
+          )}
+        </footer>
+      </div>
+    </I18nContext.Provider>
   );
 }
 
