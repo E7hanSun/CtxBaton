@@ -143,3 +143,15 @@ export interface LaunchResult {
   handoff_file: string | null;
   conversation_id: string | null;
 }
+
+export type RawTarget = "claude_code" | "codex";
+
+export interface RawTransferResult {
+  target: RawTarget;
+  new_session_id: string;
+  written_path: string;
+  resume_command: string;
+  transferred_messages: number;
+  launched: boolean;
+  warnings: string[];
+}

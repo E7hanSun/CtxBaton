@@ -5,6 +5,7 @@
 
 pub mod launcher;
 pub mod llm;
+pub mod raw_transfer;
 pub mod settings;
 
 use std::collections::BTreeSet;

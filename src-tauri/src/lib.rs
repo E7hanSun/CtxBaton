@@ -125,6 +125,7 @@ pub fn run() {
             commands::save_settings,
             commands::generate_handoff,
             commands::launch_handoff_target,
+            commands::raw_native_transfer,
             commands::export_handoff_file,
         ])
         .run(tauri::generate_context!())

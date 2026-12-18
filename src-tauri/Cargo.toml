@@ -30,6 +30,7 @@ chrono = { version = "0.4", features = ["serde"] }
 dirs = "6"
 walkdir = "2"
 thiserror = "2"
+uuid = { version = "1", features = ["v4"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [dev-dependencies]

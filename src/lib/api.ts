@@ -5,6 +5,8 @@ import type {
   HandoffPackage,
   HandoffTarget,
   LaunchResult,
+  RawTarget,
+  RawTransferResult,
   SearchHit,
   Session,
   SessionDetail,
@@ -68,6 +70,17 @@ export const api = {
       workspacePath: params.workspacePath,
       title: params.title,
       markdown: params.markdown,
+    }),
+
+  rawNativeTransfer: (
+    sessionId: string,
+    target: RawTarget,
+    launchNow: boolean
+  ) =>
+    invoke<RawTransferResult>("raw_native_transfer", {
+      sessionId,
+      target,
+      launchNow,
     }),
 
   exportHandoffFile: (workspacePath: string, markdown: string) =>

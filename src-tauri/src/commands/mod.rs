@@ -10,6 +10,7 @@ use crate::adapters::{adapter_for, sync_all_adapters_lockfree, DEFAULT_MAX_EVENT
 use crate::db::{IndexDb, WorkspaceSummary};
 use crate::handoff::launcher::{launch_handoff, LaunchResult};
 use crate::handoff::llm::compress_with_llm;
+use crate::handoff::raw_transfer::{execute_raw_transfer, RawTarget, RawTransferResult};
 use crate::handoff::settings::AppSettings;
 use crate::handoff::{
     generate_smart_handoff, write_handoff_file, HandoffOptions, HandoffPackage, HandoffTarget,
@@ -200,6 +201,33 @@ pub async fn launch_handoff_target(
         &settings.launcher,
     )
     .await
+}
+
+#[tauri::command]
+pub async fn raw_native_transfer(
+    state: State<'_, AppState>,
+    session_id: String,
+    target: RawTarget,
+    launch_now: bool,
+) -> Result<RawTransferResult, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = {
+            let guard = db.lock().map_err(|e| e.to_string())?;
+            guard
+                .get_session(&session_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Session not found: {session_id}"))?
+        };
+        let adapter = adapter_for(session.source_tool);
+        let detail = adapter
+            .load_detail(&session, DEFAULT_MAX_EVENTS)
+            .map_err(|e| e.to_string())?;
+        let settings = AppSettings::load();
+        execute_raw_transfer(&detail, target, launch_now, settings.launcher.terminal)
+    })
+    .await
+    .map_err(|e| format!("raw_native_transfer task failed: {e}"))?
 }
 
 #[tauri::command]
