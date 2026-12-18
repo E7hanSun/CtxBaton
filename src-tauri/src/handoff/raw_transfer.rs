@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
-use crate::handoff::launcher::launch_raw_resume_in_terminal;
+use crate::handoff::launcher::{launch_raw_resume_in_terminal, resolve_codex_binary};
 use crate::handoff::settings::TerminalPreference;
 use crate::ucf::{truncate_utf8, EventRole, SessionDetail};
 
@@ -383,8 +383,9 @@ pub fn execute_raw_transfer(
                 )?;
             }
             RawTarget::Codex => {
+                let codex_bin = resolve_codex_binary();
                 launch_raw_resume_in_terminal(
-                    "codex",
+                    &codex_bin,
                     &["resume", &res.new_session_id],
                     ws,
                     terminal,

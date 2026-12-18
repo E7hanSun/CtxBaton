@@ -13,8 +13,30 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::handoff::settings::{LauncherSettings, TerminalPreference};
+use crate::handoff::settings::{CodexLaunchMode, LauncherSettings, TerminalPreference};
 use crate::handoff::{write_handoff_file, HandoffTarget};
+
+const BUNDLED_CODEX_CANDIDATES: &[&str] = &[
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+    "/Applications/Codex.app/Contents/Resources/codex",
+    "/Applications/Codex.app/Contents/MacOS/codex",
+];
+
+/// Prefer the intact bundled Codex binary inside ChatGPT.app / Codex.app over a potentially
+/// broken global npm shim.
+pub fn resolve_codex_binary() -> String {
+    for candidate in BUNDLED_CODEX_CANDIDATES {
+        if Path::new(candidate).is_file() {
+            return (*candidate).to_string();
+        }
+    }
+    "codex".to_string()
+}
+
+pub fn has_codex_desktop_app() -> bool {
+    Path::new("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex").is_file()
+        || Path::new("/Applications/Codex.app").is_dir()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct LaunchResult {
@@ -55,17 +77,54 @@ pub async fn launch_handoff(
             })
         }
         HandoffTarget::Codex => {
+            let codex_bin = resolve_codex_binary();
+            let use_desktop = match settings.codex_launch_mode {
+                CodexLaunchMode::DesktopApp => true,
+                CodexLaunchMode::TerminalCli => false,
+                CodexLaunchMode::Auto => has_codex_desktop_app(),
+            };
+
+            if use_desktop {
+                let _ = copy_to_macos_clipboard(markdown);
+                let mut cmd = Command::new(&codex_bin);
+                cmd.arg("app");
+                if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
+                    cmd.arg(ws);
+                }
+                match cmd.status() {
+                    Ok(status) if status.success() => {
+                        return Ok(LaunchResult {
+                            launched: true,
+                            method: "codex_desktop_app".to_string(),
+                            message: "Opened Codex Desktop App for this workspace & copied handoff brief to clipboard (paste with Cmd+V).".to_string(),
+                            handoff_file,
+                            conversation_id: None,
+                        });
+                    }
+                    Ok(status) => {
+                        return Err(format!(
+                            "Failed to open Codex Desktop App (exit code: {:?}).",
+                            status.code()
+                        ));
+                    }
+                    Err(e) => {
+                        return Err(format!("Failed to run `{codex_bin} app`: {e}"));
+                    }
+                }
+            }
+
             let prompt = if handoff_file.is_some() {
                 "Please read .ctxbaton/handoff.md first and continue from Section 5 (Next Steps)."
             } else {
                 "Continue the task from the handoff brief."
             };
-            let shell_cmd = build_cli_shell_command(workspace_path, "codex", &[prompt]);
+            let shell_cmd = build_cli_shell_command(workspace_path, &codex_bin, &[prompt]);
             open_in_macos_terminal(&shell_cmd, settings.terminal)?;
             Ok(LaunchResult {
                 launched: true,
                 method: "terminal_cli".to_string(),
-                message: "Opened terminal and started OpenAI Codex with handoff context.".to_string(),
+                message: "Opened terminal and started OpenAI Codex CLI with handoff context."
+                    .to_string(),
                 handoff_file,
                 conversation_id: None,
             })
@@ -195,7 +254,11 @@ fn build_cli_shell_command(workspace_path: Option<&str>, bin: &str, args: &[&str
     if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
         parts.push(format!("cd {}", shell_quote(ws)));
     }
-    let mut cmd_line = bin.to_string();
+    let mut cmd_line = if bin.contains(' ') || bin.contains('/') {
+        shell_quote(bin)
+    } else {
+        bin.to_string()
+    };
     for arg in args {
         cmd_line.push(' ');
         cmd_line.push_str(&shell_quote(arg));

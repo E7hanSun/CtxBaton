@@ -5,6 +5,7 @@ import { useI18n, type Locale } from "../i18n";
 import type { ThemeMode } from "../lib/theme";
 import type {
   AppSettings,
+  CodexLaunchMode,
   LlmProvider,
   TerminalPreference,
 } from "../types/ucf";
@@ -52,6 +53,7 @@ export function SettingsView({
     llm: { provider: "none", base_url: "", api_key: "", model: "" },
     launcher: {
       terminal: "auto",
+      codex_launch_mode: "auto",
       antigravity_ls_address: "",
       antigravity_csrf_token: "",
     },
@@ -297,6 +299,29 @@ export function SettingsView({
               {t("launcherSection")}
             </h3>
             <div className="rounded-[12px] border border-[var(--separator)] bg-[var(--bg-2)] p-4 space-y-3">
+              <div>
+                <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                  {t("codexModeLabel")}
+                </label>
+                <select
+                  value={settings.launcher.codex_launch_mode}
+                  onChange={(e) =>
+                    setSettings((p) => ({
+                      ...p,
+                      launcher: {
+                        ...p.launcher,
+                        codex_launch_mode: e.target.value as CodexLaunchMode,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-2 text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option value="auto">{t("codexModeAuto")}</option>
+                  <option value="desktop_app">{t("codexModeDesktop")}</option>
+                  <option value="terminal_cli">{t("codexModeCli")}</option>
+                </select>
+              </div>
+
               <div>
                 <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
                   {t("terminalLabel")}

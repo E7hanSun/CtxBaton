@@ -121,6 +121,7 @@ export type LlmProvider =
   | "ollama";
 
 export type TerminalPreference = "auto" | "terminal" | "iterm";
+export type CodexLaunchMode = "auto" | "desktop_app" | "terminal_cli";
 
 export interface AppSettings {
   llm: {
@@ -131,6 +132,7 @@ export interface AppSettings {
   };
   launcher: {
     terminal: TerminalPreference;
+    codex_launch_mode: CodexLaunchMode;
     antigravity_ls_address: string;
     antigravity_csrf_token: string;
   };
