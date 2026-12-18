@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
 
 use crate::adapters::sync_all_adapters_lockfree;
@@ -40,6 +41,10 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(AppState { db: shared_db })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -123,6 +128,8 @@ pub fn run() {
             commands::list_sessions,
             commands::search_sessions,
             commands::get_session_detail,
+            commands::get_autostart_enabled,
+            commands::set_autostart_enabled,
             commands::get_settings,
             commands::save_settings,
             commands::generate_handoff,

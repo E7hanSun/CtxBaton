@@ -50,6 +50,11 @@ export const api = {
       maxEvents,
     }),
 
+  getAutostartEnabled: () => invoke<boolean>("get_autostart_enabled"),
+
+  setAutostartEnabled: (enabled: boolean) =>
+    invoke<boolean>("set_autostart_enabled", { enabled }),
+
   getSettings: () => invoke<AppSettings>("get_settings"),
 
   saveSettings: (settings: AppSettings) =>

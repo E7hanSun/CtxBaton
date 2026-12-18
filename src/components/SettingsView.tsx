@@ -58,6 +58,7 @@ export function SettingsView({
       antigravity_csrf_token: "",
     },
   });
+  const [autostart, setAutostart] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,7 +68,21 @@ export function SettingsView({
       .getSettings()
       .then(setSettings)
       .catch((e) => setError(String(e)));
+    api
+      .getAutostartEnabled()
+      .then(setAutostart)
+      .catch(() => {});
   }, []);
+
+  const handleToggleAutostart = async () => {
+    const next = !autostart;
+    try {
+      const actual = await api.setAutostartEnabled(next);
+      setAutostart(actual);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
 
   const handleProviderChange = (provider: LlmProvider) => {
     const def = PROVIDER_DEFAULTS[provider];
@@ -201,6 +216,30 @@ export function SettingsView({
                     </button>
                   ))}
                 </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-4 px-4 py-3">
+                <div>
+                  <div className="text-[var(--label)]">{t("autostartLabel")}</div>
+                  <div className="text-[11px] text-[var(--label-3)] mt-0.5">
+                    {t("autostartHint")}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autostart}
+                  onClick={handleToggleAutostart}
+                  className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors ${
+                    autostart ? "bg-[var(--green)]" : "bg-[var(--fill)]"
+                  }`}
+                >
+                  <span
+                    className={`inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${
+                      autostart ? "translate-x-[22px]" : "translate-x-[2px]"
+                    }`}
+                  />
+                </button>
               </div>
             </div>
           </section>
