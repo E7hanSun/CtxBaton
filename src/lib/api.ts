@@ -14,6 +14,7 @@ import type {
   SessionDetail,
   SourceTool,
   SyncSummary,
+  UpdateInfo,
   WorkspaceSummary,
 } from "../types/ucf";
 
@@ -113,4 +114,10 @@ export const api = {
     url: string | null;
     targets: string[];
   }) => invoke<ConfigSyncResult>("sync_mcp", { request }),
+
+  getAppVersion: () => invoke<string>("get_app_version"),
+
+  checkForUpdates: () => invoke<UpdateInfo>("check_for_updates"),
+
+  installUpdate: () => invoke<void>("install_update"),
 };

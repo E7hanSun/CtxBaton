@@ -188,3 +188,18 @@ export interface ConfigSyncResult {
   backups: string[];
   message: string;
 }
+
+export interface UpdateInfo {
+  current_version: string;
+  available: boolean;
+  version: string | null;
+  date: string | null;
+  body: string | null;
+}
+
+export interface UpdateProgressEvent {
+  stage: "downloading" | "installing" | "restarting" | string;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number | null;
+}

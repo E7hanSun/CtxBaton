@@ -41,6 +41,7 @@ function App() {
   const t = useMemo(() => createTranslator(locale), [locale]);
 
   const [page, setPage] = useState<NavPage>("relay");
+  const [updateCheckTick, setUpdateCheckTick] = useState(0);
   const [syncing, setSyncing] = useState(false);
   const [syncSummary, setSyncSummary] = useState<SyncSummary | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
@@ -84,10 +85,11 @@ function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Live watcher & Cmd+Shift+H shortcut listener
+  // Live watcher, Cmd+Shift+H shortcut & tray update check listener
   useEffect(() => {
     let unlistenSync: (() => void) | null = null;
     let unlistenQuick: (() => void) | null = null;
+    let unlistenUpdate: (() => void) | null = null;
 
     listen<SyncSummary>("ctxbaton://sessions-updated", (event) => {
       setSyncSummary(event.payload);
@@ -106,9 +108,19 @@ function App() {
       })
       .catch(() => {});
 
+    listen("ctxbaton://check-updates", () => {
+      setPage("settings");
+      setUpdateCheckTick((n) => n + 1);
+    })
+      .then((fn) => {
+        unlistenUpdate = fn;
+      })
+      .catch(() => {});
+
     return () => {
       unlistenSync?.();
       unlistenQuick?.();
+      unlistenUpdate?.();
     };
   }, [loadData]);
 
@@ -247,6 +259,7 @@ function App() {
             theme={theme}
             onThemeChange={setTheme}
             onBack={() => setPage("relay")}
+            autoCheckUpdateTick={updateCheckTick}
           />
         )}
       </div>

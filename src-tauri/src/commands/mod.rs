@@ -21,6 +21,7 @@ use crate::handoff::{
     generate_smart_handoff, write_handoff_file, HandoffOptions, HandoffPackage, HandoffTarget,
 };
 use crate::ucf::{SearchHit, Session, SessionDetail, SourceTool, SyncSummary};
+use crate::updater::{check_updates, download_and_install_update, UpdateInfo, UpdaterState};
 
 pub struct AppState {
     pub db: Arc<Mutex<IndexDb>>,
@@ -282,4 +283,25 @@ pub async fn sync_mcp(request: SyncMcpRequest) -> Result<ConfigSyncResult, Strin
     tauri::async_runtime::spawn_blocking(move || sync_mcp_server(&request))
         .await
         .map_err(|e| format!("sync_mcp task failed: {e}"))?
+}
+
+#[tauri::command]
+pub fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+pub async fn check_for_updates(
+    app: AppHandle,
+    state: State<'_, UpdaterState>,
+) -> Result<UpdateInfo, String> {
+    check_updates(&app, &state).await
+}
+
+#[tauri::command]
+pub async fn install_update(
+    app: AppHandle,
+    state: State<'_, UpdaterState>,
+) -> Result<(), String> {
+    download_and_install_update(&app, &state).await
 }

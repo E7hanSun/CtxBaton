@@ -4,6 +4,7 @@ pub mod config_sync;
 pub mod db;
 pub mod handoff;
 pub mod ucf;
+pub mod updater;
 pub mod watcher;
 
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,7 @@ use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut,
 use crate::adapters::sync_all_adapters_lockfree;
 use crate::commands::AppState;
 use crate::db::IndexDb;
+use crate::updater::UpdaterState;
 
 fn focus_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
@@ -45,7 +47,9 @@ pub fn run() {
             MacosLauncher::LaunchAgent,
             None,
         ))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState { db: shared_db })
+        .manage(UpdaterState::default())
         .setup(move |app| {
             let handle = app.handle().clone();
 
@@ -59,8 +63,13 @@ pub fn run() {
                 MenuItem::with_id(app, "show", "Open CtxBaton", true, None::<&str>)?;
             let sync_item =
                 MenuItem::with_id(app, "sync", "Sync Sessions Now", true, None::<&str>)?;
+            let update_item =
+                MenuItem::with_id(app, "check_updates", "Check for Updates…", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Quit CtxBaton", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&quick_item, &show_item, &sync_item, &quit_item])?;
+            let menu = Menu::with_items(
+                app,
+                &[&quick_item, &show_item, &sync_item, &update_item, &quit_item],
+            )?;
 
             let tray_db = Arc::clone(&setup_db);
             let mut tray_builder = TrayIconBuilder::with_id("ctxbaton-tray")
@@ -77,6 +86,10 @@ pub fn run() {
                             let summary = sync_all_adapters_lockfree(&db_clone);
                             let _ = app_clone.emit("ctxbaton://sessions-updated", &summary);
                         });
+                    }
+                    "check_updates" => {
+                        focus_main_window(app);
+                        let _ = app.emit("ctxbaton://check-updates", ());
                     }
                     "quit" => {
                         app.exit(0);
@@ -139,6 +152,9 @@ pub fn run() {
             commands::inspect_config_hub,
             commands::sync_rules,
             commands::sync_mcp,
+            commands::get_app_version,
+            commands::check_for_updates,
+            commands::install_update,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

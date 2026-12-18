@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   release-macos:
-    name: Build & Publish macOS Bundle
+    name: Build & Publish macOS Bundle + OTA Manifest
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -39,10 +39,23 @@ jobs:
         with:
           workspaces: src-tauri -> target
 
+      - name: Determine updater build args
+        id: updater_cfg
+        env:
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_UPDATER_KEY" = "true" ]; then
+            echo "args=--config src-tauri/tauri.release.conf.json" >> "$GITHUB_OUTPUT"
+          else
+            echo "args=" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build Tauri bundle & upload to GitHub Release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # Optional Apple Developer signing & notarization secrets:
           # APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           # APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
@@ -57,7 +70,9 @@ jobs:
             ## CtxBaton v__VERSION__
 
             Download the `.dmg` installer below and drag **CtxBaton.app** into `/Applications`.
+            Existing installations can update in-app via **Settings → Software Update (OTA)** or the menu bar tray.
 
             > Note: If the build is unsigned (ad-hoc), macOS Gatekeeper may require right-click → Open or `xattr -cr /Applications/CtxBaton.app` on first launch.
           releaseDraft: true
           prerelease: false
+          args: ${{ steps.updater_cfg.outputs.args }}
