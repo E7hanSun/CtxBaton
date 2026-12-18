@@ -13,10 +13,12 @@
     "windows": [
       {
         "title": "CtxBaton",
-        "width": 1180,
-        "height": 760,
-        "minWidth": 900,
-        "minHeight": 600
+        "width": 1020,
+        "height": 660,
+        "minWidth": 820,
+        "minHeight": 520,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true
       }
     ],
     "security": {

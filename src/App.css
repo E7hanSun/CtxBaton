@@ -1,1 +1,250 @@
 @import "tailwindcss";
+
+/*
+ * Apple HIG + Unslop Design Tokens for CtxBaton
+ * - Automatically tracks macOS light & dark appearance via prefers-color-scheme
+ * - Quiet monochrome chrome, hairlines, tabular figures, proper CJK typography
+ */
+
+:root {
+  color-scheme: light dark;
+
+  /* Semantic surfaces (Light mode default) */
+  --bg: #ffffff;
+  --bg-2: #f5f5f7;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(0, 0, 0, 0.045);
+  --bg-selected: rgba(0, 122, 255, 0.11);
+  --bg-selected-neutral: rgba(0, 0, 0, 0.065);
+
+  /* Text hierarchy */
+  --label: #1d1d1f;
+  --label-2: rgba(29, 29, 31, 0.68);
+  --label-3: rgba(29, 29, 31, 0.42);
+  --placeholder: rgba(60, 60, 67, 0.48);
+
+  /* Hairlines & fills */
+  --separator: rgba(60, 60, 67, 0.14);
+  --separator-strong: rgba(60, 60, 67, 0.24);
+  --fill: rgba(120, 120, 128, 0.14);
+  --fill-2: rgba(120, 120, 128, 0.08);
+  --kbd-bg: rgba(0, 0, 0, 0.05);
+  --kbd-border: rgba(0, 0, 0, 0.12);
+
+  /* Apple system accent & semantic colors */
+  --accent: #007aff;
+  --accent-fill: #0071ec;
+  --accent-text: #0062ce;
+  --red: #ff3b30;
+  --green: #248a3d;
+  --orange: #c93400;
+
+  /* Translucent glass bar */
+  --glass-bg: rgba(248, 248, 250, 0.82);
+  --glass-border: rgba(0, 0, 0, 0.08);
+
+  /* Typography */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
+    "Hiragino Sans GB", "Noto Sans SC", "Helvetica Neue", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace;
+
+  /* Motion */
+  --ease-apple: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161618;
+    --bg-2: #1c1c1f;
+    --bg-elevated: #242428;
+    --bg-hover: rgba(255, 255, 255, 0.055);
+    --bg-selected: rgba(10, 132, 255, 0.18);
+    --bg-selected-neutral: rgba(255, 255, 255, 0.09);
+
+    --label: #f5f5f7;
+    --label-2: rgba(235, 235, 245, 0.64);
+    --label-3: rgba(235, 235, 245, 0.38);
+    --placeholder: rgba(235, 235, 245, 0.36);
+
+    --separator: rgba(255, 255, 255, 0.09);
+    --separator-strong: rgba(255, 255, 255, 0.16);
+    --fill: rgba(120, 120, 128, 0.28);
+    --fill-2: rgba(120, 120, 128, 0.16);
+    --kbd-bg: rgba(255, 255, 255, 0.08);
+    --kbd-border: rgba(255, 255, 255, 0.14);
+
+    --accent: #0a84ff;
+    --accent-fill: #0974df;
+    --accent-text: #4da3ff;
+    --red: #ff453a;
+    --green: #30d158;
+    --orange: #ff9f0a;
+
+    --glass-bg: rgba(28, 28, 31, 0.84);
+    --glass-border: rgba(255, 255, 255, 0.09);
+  }
+}
+
+:root[data-theme="dark"] {
+  --bg: #161618;
+  --bg-2: #1c1c1f;
+  --bg-elevated: #242428;
+  --bg-hover: rgba(255, 255, 255, 0.055);
+  --bg-selected: rgba(10, 132, 255, 0.18);
+  --bg-selected-neutral: rgba(255, 255, 255, 0.09);
+
+  --label: #f5f5f7;
+  --label-2: rgba(235, 235, 245, 0.64);
+  --label-3: rgba(235, 235, 245, 0.38);
+  --placeholder: rgba(235, 235, 245, 0.36);
+
+  --separator: rgba(255, 255, 255, 0.09);
+  --separator-strong: rgba(255, 255, 255, 0.16);
+  --fill: rgba(120, 120, 128, 0.28);
+  --fill-2: rgba(120, 120, 128, 0.16);
+  --kbd-bg: rgba(255, 255, 255, 0.08);
+  --kbd-border: rgba(255, 255, 255, 0.14);
+
+  --accent: #0a84ff;
+  --accent-fill: #0974df;
+  --accent-text: #4da3ff;
+  --red: #ff453a;
+  --green: #30d158;
+  --orange: #ff9f0a;
+
+  --glass-bg: rgba(28, 28, 31, 0.84);
+  --glass-border: rgba(255, 255, 255, 0.09);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--label);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "tnum" 1;
+}
+
+/* CJK typography discipline (per unslop/references/cjk.md) */
+html[lang="zh-Hans"] body {
+  line-height: 1.58;
+  letter-spacing: 0;
+  line-break: strict;
+}
+
+/* Crisp macOS keycap */
+.mac-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--kbd-bg);
+  border: 1px solid var(--kbd-border);
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--label-2);
+}
+
+/* Subtle native scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--fill);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--separator-strong);
+}
+
+/* Clean Markdown rendering inside preview & transcript */
+.cb-prose {
+  font-size: 13px;
+  line-height: 1.62;
+  color: var(--label);
+  word-break: break-word;
+}
+.cb-prose p {
+  margin: 0.45em 0;
+}
+.cb-prose p:first-child {
+  margin-top: 0;
+}
+.cb-prose p:last-child {
+  margin-bottom: 0;
+}
+.cb-prose h1,
+.cb-prose h2,
+.cb-prose h3 {
+  font-weight: 600;
+  margin: 0.9em 0 0.4em;
+  line-height: 1.35;
+  color: var(--label);
+}
+.cb-prose h1 {
+  font-size: 16px;
+}
+.cb-prose h2 {
+  font-size: 14px;
+}
+.cb-prose h3 {
+  font-size: 13px;
+}
+.cb-prose ul,
+.cb-prose ol {
+  margin: 0.4em 0;
+  padding-left: 1.35em;
+}
+.cb-prose li {
+  margin: 0.2em 0;
+}
+.cb-prose code {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  background: var(--fill-2);
+  padding: 1px 5px;
+  border-radius: 4px;
+}
+.cb-prose pre {
+  margin: 0.6em 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--bg-2);
+  border: 1px solid var(--separator);
+  overflow-x: auto;
+}
+.cb-prose pre code {
+  background: transparent;
+  padding: 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.cb-prose blockquote {
+  margin: 0.5em 0;
+  padding-left: 10px;
+  border-left: 2px solid var(--separator-strong);
+  color: var(--label-2);
+}
+
+/* Search highlight mark */
+.cb-snippet mark {
+  background: var(--bg-selected);
+  color: var(--accent-text);
+  border-radius: 3px;
+  padding: 0 2px;
+  font-weight: 500;
+}
