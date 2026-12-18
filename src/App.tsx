@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
   AlertCircle,
   ArrowRightLeft,
@@ -15,6 +16,7 @@ import {
   Terminal,
   Wrench,
   X,
+  Zap,
 } from "lucide-react";
 import { api } from "./lib/api";
 import {
@@ -25,6 +27,7 @@ import {
   ToolDot,
 } from "./components/ToolBadge";
 import { HandoffModal } from "./components/HandoffModal";
+import { QuickHandoffPalette } from "./components/QuickHandoffPalette";
 import { SettingsModal } from "./components/SettingsModal";
 import type {
   Event,
@@ -62,6 +65,7 @@ function App() {
     "conversation"
   );
   const [showHandoff, setShowHandoff] = useState(false);
+  const [showQuickPalette, setShowQuickPalette] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showToolOutputs, setShowToolOutputs] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,17 +119,52 @@ function App() {
     loadListAndWorkspaces();
   }, [loadListAndWorkspaces]);
 
-  // Keyboard shortcut Cmd/Ctrl+K for search
+  // Keyboard shortcuts: Cmd/Ctrl+K for search, Cmd/Ctrl+Shift+H for Quick Handoff
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         searchInputRef.current?.focus();
+      } else if (
+        (e.metaKey || e.ctrlKey) &&
+        e.shiftKey &&
+        e.key.toLowerCase() === "h"
+      ) {
+        e.preventDefault();
+        setShowQuickPalette((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
+
+  // Listen to backend file watcher & global shortcut / tray events
+  useEffect(() => {
+    let unlistenSync: (() => void) | null = null;
+    let unlistenQuick: (() => void) | null = null;
+
+    listen<SyncSummary>("ctxbaton://sessions-updated", (event) => {
+      setSyncSummary(event.payload);
+      loadListAndWorkspaces();
+    })
+      .then((fn) => {
+        unlistenSync = fn;
+      })
+      .catch(() => {});
+
+    listen("ctxbaton://quick-handoff", () => {
+      setShowQuickPalette(true);
+    })
+      .then((fn) => {
+        unlistenQuick = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      unlistenSync?.();
+      unlistenQuick?.();
+    };
+  }, [loadListAndWorkspaces]);
 
   // Debounced FTS5 search
   useEffect(() => {
@@ -207,6 +246,13 @@ function App() {
             </div>
           </div>
           <div className="flex items-center gap-1">
+            <button
+              onClick={() => setShowQuickPalette(true)}
+              title="Quick Handoff (⌘⇧H)"
+              className="rounded-lg border border-indigo-500/30 bg-indigo-500/15 p-1.5 text-indigo-300 hover:bg-indigo-500/25 hover:text-white"
+            >
+              <Zap className="h-3.5 w-3.5" />
+            </button>
             <button
               onClick={() => setShowSettings(true)}
               title="Settings (LLM & Launcher)"
@@ -315,12 +361,13 @@ function App() {
 
         {/* Sync Footer */}
         <div className="border-t border-slate-800/80 px-4 py-2.5 text-[11px] text-slate-500 flex items-center justify-between">
-          <span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
             {syncing
               ? "Indexing..."
               : syncSummary
-                ? `${syncSummary.total_sessions} indexed`
-                : "Ready"}
+                ? `Live · ${syncSummary.total_sessions}`
+                : "Live"}
           </span>
           {syncSummary && !syncing && (
             <span>{syncSummary.duration_ms}ms</span>
@@ -567,6 +614,17 @@ function App() {
           session={detail.session}
           onClose={() => setShowHandoff(false)}
           onOpenSettings={() => setShowSettings(true)}
+        />
+      )}
+
+      {showQuickPalette && (
+        <QuickHandoffPalette
+          sessions={sessions}
+          onClose={() => setShowQuickPalette(false)}
+          onOpenStudio={(s) => {
+            setSelectedId(s.id);
+            setShowHandoff(true);
+          }}
         />
       )}
 
