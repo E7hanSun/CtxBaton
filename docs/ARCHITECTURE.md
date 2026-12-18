@@ -113,27 +113,19 @@ flowchart TB
 
 ---
 
-## 7. 推荐工程结构与 MVP 路线图
+## 7. 工程目录结构
 
 ```text
-context-hub/
+CtxBaton/
 ├── src-tauri/
-│   ├── src/
-│   │   ├── adapters/          # claude_code.rs / codex.rs / antigravity.rs
-│   │   ├── ucf/               # Universal Context Format 定义
-│   │   ├── watcher/           # notify 文件监听与防抖
-│   │   ├── db/                # SQLite + FTS5 索引与查询
-│   │   ├── handoff/           # Raw 转换器 + Smart 压缩引擎
-│   │   ├── config_sync/       # CLAUDE.md / AGENTS.md / MCP 同步
-│   │   └── commands/          # Tauri IPC Commands
+│   └── src/
+│       ├── adapters/          # claude_code.rs / codex.rs / antigravity.rs
+│       ├── ucf/               # Universal Context Format 定义
+│       ├── watcher/           # notify 文件监听与防抖
+│       ├── db/                # SQLite + FTS5 索引与查询
+│       ├── handoff/           # Raw 转换器 + Smart 压缩引擎 + 一键唤起
+│       ├── config_sync/       # CLAUDE.md / AGENTS.md / MCP 同步
+│       └── commands/          # Tauri IPC Commands
 ├── src/                       # React + TypeScript + Tailwind + Zustand
-│   ├── components/
-│   ├── pages/                 # Sessions / Handoff / Search / Settings
-│   └── stores/
-└── docs/                      # UCF 规范文档（便于社区贡献新 Adapter）
+└── docs/                      # 架构、Schema 对照与 Adapter 贡献文档
 ```
-
-### 分阶段落地计划
-* **Phase 1（MVP — 2 周内可跑通）**：Tauri 2 骨架 + SQLite FTS5 + 三家只读 Adapter（自动扫描并展示本机 CC / Codex / Antigravity 所有会话）+ 全局搜索 + **Smart Handoff 导出（支持一键复制 / 写入 `.handoff.md` / CLI 拉起）**。
-* **Phase 2（丝滑闭环）**：接入菜单栏悬浮快捷交接 + CC ↔ Codex 原生格式直译（`--resume`）+ Antigravity 本地接口一键建会话 + Git Diff 自动快照。
-* **Phase 3（生态扩展）**：项目级 Rules / MCP 同步中心 + 开放 Adapter 规范吸引社区贡献 Cursor / Gemini CLI / OpenCode 插件。

@@ -124,15 +124,6 @@ cargo test
 
 ---
 
-## 路线图
-
-- [x] **Phase 1 (MVP)**：Tauri 2 骨架 + UCF 模型 + SQLite FTS5 + 三家只读 Adapter（Claude Code / Codex / Antigravity）+ 全文搜索 + Smart Handoff
-- [x] **Phase 2**：三步接力工作流 + 多厂商 LLM 压缩 + 实时 Git Diff 快照 + 零粘贴一键唤起（Codex Desktop / Claude Code / Antigravity）+ Raw `--resume` 直译 + 菜单栏常驻 / `⌘⇧H` / 开机自启
-- [x] **Phase 3**：Config Hub（`AGENTS.md` / `CLAUDE.md` / MCP 同步）+ Apple HIG 自动深浅色 + 中英文国际化 + 适配器贡献规范 + GitHub Actions CI & Release
-- [ ] **Phase 4（社区扩展）**：更多 IDE Adapter（Cursor / Gemini CLI / OpenCode / Windsurf）、签名与公证分发、Windows / Linux 跨平台适配
-
----
-
 ## 文档
 
 - 架构与 UCF 规范：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)

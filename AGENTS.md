@@ -4,7 +4,7 @@
 
 **CtxBaton** 是一款基于 **Tauri 2 (Rust + React/TypeScript)** 的开源桌面端应用，定位为 **跨 AI IDE 上下文枢纽（Cross-IDE Context Hub）**。
 
-首发重点打通三个工具：
+当前打通三个工具：
 1. **Claude Code (CC)**
 2. **OpenAI Codex**
 3. **Google Antigravity**
@@ -18,7 +18,7 @@
 3. **UCF 统一中间层**：所有工具适配器（Adapter）只负责与 UCF（Universal Context Format）双向映射，严禁编写 N×N 耦合转换逻辑。
 4. **对 GUI IDE 保持安全边界**：读取可监听本地目录，但写入/唤起优先使用官方 CLI/API 或结构化 Handoff 注入，不破坏目标应用私有二进制数据库。
 
-## 规划目录结构
+## 目录结构
 
 ```text
 CtxBaton/
@@ -39,4 +39,4 @@ CtxBaton/
 
 - 包管理器优先使用 `pnpm`（前端）与 `cargo`（Rust 后端）。
 - 新增 IDE 支持时，需在 `src-tauri/src/adapters/` 下实现统一的 `SessionAdapter` Trait，并附带真实脱敏样例测试（fixture tests）。
-- 优先推进 Phase 1 MVP：先跑通三家只读解析 → SQLite FTS5 搜索 → Smart Handoff 导出。
+- 变更代码后，保持 `cargo clippy --all-targets -- -D warnings`、`cargo test` 与 `pnpm build` 全部通过。
