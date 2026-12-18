@@ -6,8 +6,9 @@
 //!   when `ANTIGRAVITY_LS_ADDRESS` + `ANTIGRAVITY_CSRF_TOKEN` are available; otherwise falls back
 //!   to exporting `.ctxbaton/handoff.md`, copying to clipboard, and opening the Antigravity app.
 
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -86,29 +87,52 @@ pub async fn launch_handoff(
 
             if use_desktop {
                 let _ = copy_to_macos_clipboard(markdown);
-                let mut cmd = Command::new(&codex_bin);
-                cmd.arg("app");
-                if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
-                    cmd.arg(ws);
-                }
-                match cmd.status() {
-                    Ok(status) if status.success() => {
+                let seed_prompt = format!(
+                    "以下是通过 CtxBaton 交接过来的上下文。请完整记住下面的背景、已完成工作与卡点，并用 2-3 句话简短确认你已接手且准备就绪（暂不要修改文件或执行命令，等待我的下一步指示）：\n\n{markdown}"
+                );
+                let ws_owned = workspace_path
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| s.to_string());
+                let bin_clone = codex_bin.clone();
+
+                // Create a REAL persisted Codex thread via `codex exec --json` and open it directly in Codex Desktop via `codex://threads/<id>`!
+                let seed_res = tauri::async_runtime::spawn_blocking(move || {
+                    seed_codex_desktop_thread(&bin_clone, ws_owned.as_deref(), &seed_prompt)
+                })
+                .await
+                .map_err(|e| format!("codex seed task failed: {e}"))?;
+
+                match seed_res {
+                    Ok(thread_id) => {
+                        let deep_link = format!("codex://threads/{thread_id}");
+                        let _ = Command::new("open").arg(&deep_link).status();
                         return Ok(LaunchResult {
                             launched: true,
-                            method: "codex_desktop_app".to_string(),
-                            message: "Opened Codex Desktop App for this workspace & copied handoff brief to clipboard (paste with Cmd+V).".to_string(),
+                            method: "codex_desktop_thread".to_string(),
+                            message: format!(
+                                "已在 Codex 桌面端自动创建并打开带完整上下文的新会话（{thread_id}）！"
+                            ),
+                            handoff_file,
+                            conversation_id: Some(thread_id),
+                        });
+                    }
+                    Err(seed_err) => {
+                        // Graceful fallback: open workspace in Codex Desktop App with clipboard populated
+                        let mut cmd = Command::new(&codex_bin);
+                        cmd.arg("app");
+                        if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
+                            cmd.arg(ws);
+                        }
+                        let _ = cmd.status();
+                        return Ok(LaunchResult {
+                            launched: true,
+                            method: "codex_desktop_fallback".to_string(),
+                            message: format!(
+                                "自动建会话失败（{seed_err}），已为你打开 Codex 桌面端并复制交接包到剪贴板，按 Cmd+V 粘贴即可。"
+                            ),
                             handoff_file,
                             conversation_id: None,
                         });
-                    }
-                    Ok(status) => {
-                        return Err(format!(
-                            "Failed to open Codex Desktop App (exit code: {:?}).",
-                            status.code()
-                        ));
-                    }
-                    Err(e) => {
-                        return Err(format!("Failed to run `{codex_bin} app`: {e}"));
                     }
                 }
             }
@@ -333,9 +357,8 @@ fn open_antigravity_app(workspace_path: Option<&str>) -> Result<(), String> {
 }
 
 fn copy_to_macos_clipboard(text: &str) -> Result<(), String> {
-    use std::io::Write;
     let mut child = Command::new("pbcopy")
-        .stdin(std::process::Stdio::piped())
+        .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("pbcopy spawn failed: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -345,6 +368,62 @@ fn copy_to_macos_clipboard(text: &str) -> Result<(), String> {
     }
     child.wait().map_err(|e| format!("pbcopy wait failed: {e}"))?;
     Ok(())
+}
+
+/// Spawn `codex exec --skip-git-repo-check --json` reading the handoff prompt from stdin,
+/// wait until the first turn persists into Codex's local database, and return the real `thread_id`.
+fn seed_codex_desktop_thread(
+    codex_bin: &str,
+    workspace_path: Option<&str>,
+    prompt: &str,
+) -> Result<String, String> {
+    let mut cmd = Command::new(codex_bin);
+    cmd.args(["exec", "--skip-git-repo-check", "--json"]);
+    if let Some(ws) = workspace_path
+        && Path::new(ws).is_dir()
+    {
+        cmd.args(["-C", ws]);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("spawn `{codex_bin} exec` failed: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(prompt.as_bytes())
+            .map_err(|e| format!("write prompt to codex stdin failed: {e}"))?;
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "codex exec stdout unavailable".to_string())?;
+    let reader = BufReader::new(stdout);
+
+    let mut thread_id: Option<String> = None;
+    for line in reader.lines().map_while(Result::ok) {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            continue;
+        }
+        if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+            let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+            if typ == "thread.started"
+                && let Some(id) = v.get("thread_id").and_then(|s| s.as_str())
+            {
+                thread_id = Some(id.to_string());
+            } else if typ == "turn.completed" || typ == "turn.failed" {
+                break;
+            }
+        }
+    }
+
+    let _ = child.wait();
+    thread_id.ok_or_else(|| "codex exec did not emit a thread_id".to_string())
 }
 
 #[cfg(test)]

@@ -186,45 +186,7 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
         ));
     }
 
-    // 2. Completed Work & Key Actions
-    md.push_str("## 2. Completed Work & Key Actions\n");
-    let mut edited_targets = BTreeSet::new();
-    let mut commands_run = Vec::new();
-    for ev in &detail.events {
-        if ev.role == EventRole::Tool {
-            match &ev.tool_kind {
-                Some(ToolKind::EditFile) => {
-                    if let Some(inp) = &ev.tool_input {
-                        edited_targets.insert(truncate_utf8(inp, 120));
-                    }
-                }
-                Some(ToolKind::RunCommand) => {
-                    if let Some(inp) = &ev.tool_input {
-                        commands_run.push(truncate_utf8(inp, 140));
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if !edited_targets.is_empty() {
-        md.push_str("**File edits observed**:\n");
-        for t in edited_targets.iter().take(15) {
-            md.push_str(&format!("- `{t}`\n"));
-        }
-        md.push('\n');
-    }
-
-    if !commands_run.is_empty() {
-        md.push_str("**Recent commands executed**:\n");
-        for cmd in commands_run.iter().rev().take(6).rev() {
-            md.push_str(&format!("- `{cmd}`\n"));
-        }
-        md.push('\n');
-    }
-
-    // Recent key conversation turns (User + Assistant)
+    // 2. Recent Conversation Highlights (put before noisy tool logs so context is immediately clear)
     let dialog: Vec<_> = detail
         .events
         .iter()
@@ -233,7 +195,7 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
     let recent_count = opts.max_recent_turns.max(2);
     let slice_start = dialog.len().saturating_sub(recent_count);
     if !dialog[slice_start..].is_empty() {
-        md.push_str("**Recent Conversation Highlights**:\n");
+        md.push_str("## 2. Recent Conversation Highlights\n");
         for ev in &dialog[slice_start..] {
             let who = match ev.role {
                 EventRole::User => "User",
@@ -248,9 +210,54 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
         md.push('\n');
     }
 
-    // 3. Key Artifacts (especially Antigravity plans/reports)
+    // 3. Completed Work & Key Actions (deduplicated & extracted cleanly from JSON args)
+    let mut edited_targets = BTreeSet::new();
+    let mut commands_seen = BTreeSet::new();
+    let mut commands_run = Vec::new();
+    for ev in &detail.events {
+        if ev.role == EventRole::Tool {
+            match &ev.tool_kind {
+                Some(ToolKind::EditFile) => {
+                    if let Some(inp) = &ev.tool_input {
+                        let clean = extract_clean_tool_arg(inp, &["Path", "path", "file", "file_path", "TargetFile"]);
+                        edited_targets.insert(truncate_utf8(&clean, 120));
+                    }
+                }
+                Some(ToolKind::RunCommand) => {
+                    if let Some(inp) = &ev.tool_input {
+                        let clean = extract_clean_tool_arg(inp, &["CommandLine", "command", "cmd"]);
+                        let short = truncate_utf8(&clean, 140).replace('\n', " ");
+                        if commands_seen.insert(short.clone()) {
+                            commands_run.push(short);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if !edited_targets.is_empty() || !commands_run.is_empty() {
+        md.push_str("## 3. Completed Work & Key Actions\n");
+        if !edited_targets.is_empty() {
+            md.push_str("**Files modified**:\n");
+            for t in edited_targets.iter().take(12) {
+                md.push_str(&format!("- `{t}`\n"));
+            }
+            md.push('\n');
+        }
+        if !commands_run.is_empty() {
+            md.push_str("**Key commands executed**:\n");
+            for cmd in commands_run.iter().rev().take(6).rev() {
+                md.push_str(&format!("- `{cmd}`\n"));
+            }
+            md.push('\n');
+        }
+    }
+
+    // Key Artifacts (especially Antigravity plans/reports)
     if opts.include_artifacts && !detail.artifacts.is_empty() {
-        md.push_str("## 3. Key Artifacts\n");
+        md.push_str("## 3b. Key Artifacts\n");
         for art in detail.artifacts.iter().take(6) {
             md.push_str(&format!("- **{}** (`{}`)", art.name, art.path));
             if let Some(sum) = &art.summary {
@@ -370,4 +377,15 @@ pub fn write_handoff_file(workspace_path: &str, markdown: &str) -> Result<String
     std::fs::write(&file_path, markdown)
         .map_err(|e| format!("Failed to write handoff.md: {e}"))?;
     Ok(file_path.to_string_lossy().to_string())
+}
+
+fn extract_clean_tool_arg(raw: &str, keys: &[&str]) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
+        for k in keys {
+            if let Some(s) = v.get(*k).and_then(|val| val.as_str()) {
+                return s.trim().trim_matches('"').to_string();
+            }
+        }
+    }
+    raw.trim().to_string()
 }
