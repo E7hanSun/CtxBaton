@@ -1,0 +1,35 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Node / Frontend
+node_modules/
+dist/
+dist-ssr/
+*.local
+.pnpm-store/
+
+# Rust / Tauri
+target/
+src-tauri/target/
+src-tauri/gen/schemas/
+Cargo.lock
+
+# Env & Secrets
+.env
+.env.*
+!.env.example
+
+# SQLite / Local Dev Data
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+
+# Editors
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo
