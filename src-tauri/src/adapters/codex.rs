@@ -60,20 +60,26 @@ impl CodexAdapter {
 
         let mut stmt = conn.prepare(
             r#"
-            SELECT id,
-                   rollout_path,
-                   COALESCE(created_at_ms, created_at),
-                   COALESCE(updated_at_ms, updated_at),
-                   cwd,
-                   COALESCE(NULLIF(name, ''), NULLIF(title, ''), NULLIF(first_user_message, ''), id),
-                   COALESCE(NULLIF(preview, ''), NULLIF(first_user_message, ''), title),
-                   model,
-                   tokens_used,
-                   archived,
-                   git_branch,
-                   attached_thread_parent_id
-            FROM threads
-            ORDER BY COALESCE(updated_at_ms, updated_at) DESC
+            SELECT t.id,
+                   t.rollout_path,
+                   COALESCE(t.created_at_ms, t.created_at),
+                   COALESCE(t.updated_at_ms, t.updated_at),
+                   CASE
+                       WHEN (t.cwd LIKE '%/.codex/worktrees/%' OR t.cwd = '' OR t.cwd = '/')
+                            AND pr.path IS NOT NULL AND pr.path != ''
+                       THEN pr.path
+                       ELSE t.cwd
+                   END AS resolved_cwd,
+                   COALESCE(NULLIF(t.name, ''), NULLIF(t.title, ''), NULLIF(t.first_user_message, ''), t.id),
+                   COALESCE(NULLIF(t.preview, ''), NULLIF(t.first_user_message, ''), t.title),
+                   t.model,
+                   t.tokens_used,
+                   t.archived,
+                   t.git_branch,
+                   t.attached_thread_parent_id
+            FROM threads t
+            LEFT JOIN project_roots pr ON pr.project_id = t.project_id AND pr.position = 0
+            ORDER BY COALESCE(t.updated_at_ms, t.updated_at) DESC
             "#,
         )?;
 

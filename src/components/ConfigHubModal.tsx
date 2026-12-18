@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
-import { basename } from "./ToolBadge";
+import { basename, SCRATCHPAD_WORKSPACE_ID } from "./ToolBadge";
 import type {
   ConfigHubSnapshot,
   McpServerEntry,
@@ -35,8 +35,13 @@ export function ConfigHubModal({
   initialWorkspace,
   onClose,
 }: ConfigHubModalProps) {
+  const realWorkspaces = workspaces.filter(
+    (w) => w.workspace_path !== SCRATCHPAD_WORKSPACE_ID
+  );
   const [selectedWs, setSelectedWs] = useState<string>(
-    initialWorkspace || workspaces[0]?.workspace_path || ""
+    (initialWorkspace && initialWorkspace !== SCRATCHPAD_WORKSPACE_ID
+      ? initialWorkspace
+      : realWorkspaces[0]?.workspace_path) || ""
   );
   const [tab, setTab] = useState<"rules" | "mcp">("rules");
   const [snapshot, setSnapshot] = useState<ConfigHubSnapshot | null>(null);
@@ -178,7 +183,7 @@ export function ConfigHubModal({
               onChange={(e) => setSelectedWs(e.target.value)}
               className="max-w-md flex-1 rounded-lg border border-slate-800 bg-slate-900 px-3 py-1.5 text-xs text-slate-200 focus:border-indigo-500 focus:outline-none"
             >
-              {workspaces.map((ws) => (
+              {realWorkspaces.map((ws) => (
                 <option key={ws.workspace_path} value={ws.workspace_path}>
                   {basename(ws.workspace_path)} — {ws.workspace_path}
                 </option>

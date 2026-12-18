@@ -16,6 +16,42 @@ pub enum DbError {
     Io(#[from] std::io::Error),
 }
 
+pub const SCRATCHPAD_WORKSPACE_ID: &str = "__scratchpad__";
+
+/// Classify a raw workspace/cwd path into either a canonical project path or the
+/// shared `__scratchpad__` bucket for ephemeral Codex/temp/root directories.
+pub fn classify_workspace_group(raw_path: &str) -> String {
+    let trimmed = raw_path.trim().trim_end_matches('/');
+    if trimmed.is_empty()
+        || trimmed == "/"
+        || trimmed == "/tmp"
+        || trimmed.starts_with("/tmp/")
+        || trimmed == "/private/tmp"
+        || trimmed.starts_with("/private/tmp/")
+        || trimmed.contains("/Documents/Codex/")
+        || trimmed.ends_with("/Documents/Codex")
+        || trimmed.contains("/.codex/worktrees/")
+        || trimmed.contains("/.gemini/antigravity/brain/")
+        || trimmed.contains("/.gemini/antigravity/scratch")
+    {
+        return SCRATCHPAD_WORKSPACE_ID.to_string();
+    }
+
+    // Group anonymous hash/UUID folders (e.g. `.../d940296d6f8e9e3a...`) into scratchpad
+    if let Some(last) = trimmed.rsplit('/').next()
+        && is_hex_or_uuid_slug(last)
+    {
+        return SCRATCHPAD_WORKSPACE_ID.to_string();
+    }
+
+    trimmed.to_string()
+}
+
+fn is_hex_or_uuid_slug(segment: &str) -> bool {
+    let stripped = segment.replace('-', "");
+    stripped.len() >= 16 && stripped.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSummary {
     pub workspace_path: String,
@@ -359,11 +395,14 @@ impl IndexDb {
             sql.push_str(" AND source_tool = ?");
             bind_values.push(tool.as_str().to_string().into());
         }
-        if let Some(ws) = workspace_filter
-            && !ws.is_empty() {
-                sql.push_str(" AND workspace_path = ?");
-                bind_values.push(ws.to_string().into());
-            }
+        let post_filter_ws = workspace_filter.filter(|ws| !ws.is_empty());
+        if let Some(ws) = post_filter_ws
+            && ws != SCRATCHPAD_WORKSPACE_ID
+        {
+            sql.push_str(" AND (workspace_path = ? OR workspace_path = ?)");
+            bind_values.push(ws.to_string().into());
+            bind_values.push(format!("{ws}/").into());
+        }
         if !include_archived {
             sql.push_str(" AND is_archived = 0");
         }
@@ -371,14 +410,33 @@ impl IndexDb {
             sql.push_str(" AND (parent_session_id IS NULL OR parent_session_id = '')");
         }
 
-        sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
-        bind_values.push((limit as i64).into());
+        sql.push_str(" ORDER BY updated_at DESC");
+        if post_filter_ws != Some(SCRATCHPAD_WORKSPACE_ID) {
+            sql.push_str(" LIMIT ?");
+            bind_values.push((limit as i64).into());
+        }
 
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), row_to_session)?;
         let mut out = Vec::new();
         for r in rows {
-            out.push(r?);
+            let s = r?;
+            if post_filter_ws == Some(SCRATCHPAD_WORKSPACE_ID) {
+                let is_scratch = s
+                    .workspace_path
+                    .as_deref()
+                    .map(|p| classify_workspace_group(p) == SCRATCHPAD_WORKSPACE_ID)
+                    .unwrap_or(false);
+                if !is_scratch {
+                    continue;
+                }
+                out.push(s);
+                if out.len() >= limit {
+                    break;
+                }
+            } else {
+                out.push(s);
+            }
         }
         Ok(out)
     }
@@ -386,39 +444,57 @@ impl IndexDb {
     pub fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, DbError> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT workspace_path,
-                   COUNT(*) AS cnt,
-                   MAX(updated_at) AS latest,
-                   GROUP_CONCAT(DISTINCT source_tool) AS tools
+            SELECT workspace_path, updated_at, source_tool
             FROM sessions
             WHERE workspace_path IS NOT NULL AND workspace_path != ''
               AND (parent_session_id IS NULL OR parent_session_id = '')
-            GROUP BY workspace_path
-            ORDER BY latest DESC
             "#,
         )?;
 
+        let mut grouped: std::collections::HashMap<String, WorkspaceSummary> =
+            std::collections::HashMap::new();
+
         let rows = stmt.query_map([], |r| {
-            let ws: String = r.get(0)?;
-            let count: i64 = r.get(1)?;
-            let latest: i64 = r.get(2)?;
-            let tools_csv: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
-            let tools = tools_csv
-                .split(',')
-                .filter_map(SourceTool::parse)
-                .collect();
-            Ok(WorkspaceSummary {
-                workspace_path: ws,
-                session_count: count as u32,
-                latest_updated_at: latest,
-                tools,
-            })
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+            ))
         })?;
 
-        let mut out = Vec::new();
         for r in rows {
-            out.push(r?);
+            let (raw_ws, updated_at, tool_str) = r?;
+            let group_key = classify_workspace_group(&raw_ws);
+            let tool = SourceTool::parse(&tool_str);
+
+            let entry = grouped
+                .entry(group_key.clone())
+                .or_insert_with(|| WorkspaceSummary {
+                    workspace_path: group_key,
+                    session_count: 0,
+                    latest_updated_at: updated_at,
+                    tools: Vec::new(),
+                });
+            entry.session_count += 1;
+            if updated_at > entry.latest_updated_at {
+                entry.latest_updated_at = updated_at;
+            }
+            if let Some(t) = tool
+                && !entry.tools.contains(&t)
+            {
+                entry.tools.push(t);
+            }
         }
+
+        let mut out: Vec<WorkspaceSummary> = grouped.into_values().collect();
+        // Sort real projects by recency descending; place Scratchpad neatly at the bottom
+        out.sort_by(|a, b| {
+            let a_scratch = a.workspace_path == SCRATCHPAD_WORKSPACE_ID;
+            let b_scratch = b.workspace_path == SCRATCHPAD_WORKSPACE_ID;
+            a_scratch
+                .cmp(&b_scratch)
+                .then_with(|| b.latest_updated_at.cmp(&a.latest_updated_at))
+        });
         Ok(out)
     }
 
@@ -589,5 +665,48 @@ mod tests {
 
         let fp = db.get_fingerprint(&s1.id).unwrap();
         assert_eq!(fp, Some((1_700_000_001_000, 2048)));
+    }
+
+    #[test]
+    fn test_scratchpad_workspace_grouping() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let s_real = sample_session("r1", SourceTool::Codex, "Real repo", "/Users/demo/code/CtxBaton");
+        let s_tmp1 = sample_session(
+            "t1",
+            SourceTool::Codex,
+            "Quick chat 1",
+            "/Users/demo/Documents/Codex/2026-08-01/a-s-l-d-k-j",
+        );
+        let s_tmp2 = sample_session(
+            "t2",
+            SourceTool::Codex,
+            "Quick chat 2",
+            "/Users/demo/Documents/Codex/2026-08-19/a-lo",
+        );
+        let s_hash = sample_session(
+            "t3",
+            SourceTool::Codex,
+            "Hash dir",
+            "/Users/demo/d940296d6f8e9e3a12345678",
+        );
+
+        db.upsert_sessions_batch(&[
+            (s_real, "real".to_string()),
+            (s_tmp1, "tmp1".to_string()),
+            (s_tmp2, "tmp2".to_string()),
+            (s_hash, "hash".to_string()),
+        ])
+        .unwrap();
+
+        let workspaces = db.list_workspaces().unwrap();
+        assert_eq!(workspaces.len(), 2);
+        assert_eq!(workspaces[0].workspace_path, "/Users/demo/code/CtxBaton");
+        assert_eq!(workspaces[1].workspace_path, SCRATCHPAD_WORKSPACE_ID);
+        assert_eq!(workspaces[1].session_count, 3);
+
+        let scratch_sessions = db
+            .list_sessions(None, Some(SCRATCHPAD_WORKSPACE_ID), true, false, 50)
+            .unwrap();
+        assert_eq!(scratch_sessions.len(), 3);
     }
 }

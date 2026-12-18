@@ -14,6 +14,7 @@ import {
   Search,
   Settings,
   Sparkles,
+  StickyNote,
   Terminal,
   Wrench,
   X,
@@ -24,6 +25,7 @@ import {
   basename,
   formatRelativeTime,
   formatTokens,
+  SCRATCHPAD_WORKSPACE_ID,
   ToolBadge,
   ToolDot,
 } from "./components/ToolBadge";
@@ -339,22 +341,35 @@ function App() {
           </div>
           {workspaces.map((ws) => {
             const active = workspaceFilter === ws.workspace_path;
+            const isScratch = ws.workspace_path === SCRATCHPAD_WORKSPACE_ID;
             return (
               <button
                 key={ws.workspace_path}
                 onClick={() =>
                   setWorkspaceFilter(active ? null : ws.workspace_path)
                 }
-                title={ws.workspace_path}
+                title={
+                  isScratch
+                    ? "Temporary & non-project sessions (e.g. Documents/Codex, /tmp, /)"
+                    : ws.workspace_path
+                }
                 className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition ${
                   active
                     ? "bg-slate-800 text-white"
-                    : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
+                    : isScratch
+                      ? "text-slate-500 hover:bg-slate-900 hover:text-slate-300 border-t border-slate-800/70 mt-2 pt-2.5 rounded-t-none"
+                      : "text-slate-400 hover:bg-slate-900 hover:text-slate-200"
                 }`}
               >
                 <span className="flex items-center gap-2 min-w-0">
-                  <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-slate-500" />
-                  <span className="truncate">{basename(ws.workspace_path)}</span>
+                  {isScratch ? (
+                    <StickyNote className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                  ) : (
+                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 text-slate-500" />
+                  )}
+                  <span className={`truncate ${isScratch ? "italic" : ""}`}>
+                    {basename(ws.workspace_path)}
+                  </span>
                 </span>
                 <span className="flex items-center gap-1 shrink-0 ml-2">
                   {ws.tools.map((t) => (

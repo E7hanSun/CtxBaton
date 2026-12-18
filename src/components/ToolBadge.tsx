@@ -68,8 +68,11 @@ export function formatTokens(tokens: number): string {
   return `${tokens} tok`;
 }
 
+export const SCRATCHPAD_WORKSPACE_ID = "__scratchpad__";
+
 export function basename(path: string | null): string {
   if (!path) return "No Workspace";
+  if (path === SCRATCHPAD_WORKSPACE_ID) return "Scratchpad (Temp)";
   const parts = path.replace(/\/+$/, "").split("/");
   return parts[parts.length - 1] || path;
 }
