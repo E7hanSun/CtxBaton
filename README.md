@@ -2,7 +2,11 @@
   <img src="src-tauri/icons/128x128@2x.png" width="88" height="88" alt="CtxBaton" />
   <h1>CtxBaton</h1>
   <p><strong>Pass your context baton across Claude Code, OpenAI Codex, and Google Antigravity.</strong></p>
-  <p>开源、本地优先（Local-First）的跨 AI IDE 上下文枢纽 · 基于 Tauri 2 (Rust) + React 19</p>
+  <p>An open-source, local-first cross-AI-IDE Context Hub built with Tauri 2 (Rust) + React 19.</p>
+
+  <p>
+    <strong>English</strong> | <a href="./README.zh-CN.md">简体中文</a>
+  </p>
 
   <p>
     <img src="https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2" />
@@ -14,53 +18,48 @@
 
 ---
 
-**CtxBaton** 不取代任何原生 AI IDE，而是运行在各家工具之上，帮你打破不同大模型与 IDE 之间的会话孤岛——把在一个工具里沉淀下来的上下文、代码改动与设计产物，像接力棒一样无缝交接给下一个 Agent 继续推进。
+**CtxBaton** does not replace your native AI IDEs. Instead, it sits quietly above them to break down session silos—letting you hand off accumulated context, live code changes, and design artifacts from one AI coding agent to another like a relay baton.
 
-## 核心能力
+## Key Features
 
-### 1. 三步接力交接（Guided 1-2-3 Relay Pipeline）
-- **① 选会话**：按时间、工具、项目快速定位会话，自动过滤子代理/内部噪声线程，按真实工作区与临时会话智能归类。
-- **② 确认交接包**：实时预览与编辑高密度结构化交接包（核心目标、已完成变更、已否决方案、当前卡点、下一步指令），支持一键附带**实时 Git Diff 快照**与关联 Artifacts；提供**本地规则引擎（零延迟/零费用）**与**多厂商 LLM 深度压缩**（OpenAI-compatible / Anthropic / Gemini / Ollama）。
-- **③ 一键交给目标工具**（零粘贴自动唤起 + 实时进度弹窗）：
-  - **→ OpenAI Codex**：自动探测本机 / 内置 `CodexCLI`，后台创建带完整上下文的持久化会话，直接通过 `codex://threads/<id>` 在 Codex Desktop 中打开（真实工作区原样保留，临时会话自动归位到 `~/Documents/Codex/YYYY-MM-DD/`）。
-  - **→ Claude Code**：自动写入 `.ctxbaton/handoff.md`，并在对应工作区拉起终端直接载入 `claude` 续跑。
-  - **→ Google Antigravity**：优先通过官方本地 `ConversationService` 或 `agy --add-dir -i` CLI 直建带上下文会话，自动优雅降级至剪贴板并唤起应用。
-- **高级模式 · Raw Native `--resume` 直译**：支持 Claude Code ↔ OpenAI Codex 原生 JSONL 会话无损直译，生成可直接 `claude --resume` / `codex resume` 的原生会话文件。
+### 1. Guided 1-2-3 Relay Pipeline
+- **① Pick a Session**: Quickly locate sessions by recency, tool, or workspace. Automatically filters subagent/internal noise threads and cleanly groups real project workspaces vs. ephemeral scratchpad chats.
+- **② Review & Refine the Handoff Pack**: Preview and edit a high-density structured handoff package (Core Goal, Completed Changes, Rejected Approaches, Current Blockers, Next Steps) with optional **live Git diff snapshots** and linked artifacts. Supports both a **zero-latency local rule engine** and **multi-provider LLM semantic compression** (OpenAI-compatible / Anthropic / Gemini / Ollama).
+- **③ One-Click Zero-Paste Launch** (with live progress modal):
+  - **→ OpenAI Codex**: Automatically resolves local or bundled `CodexCLI`, seeds a persisted Codex thread with your full handoff context in the background, and opens it directly in Codex Desktop via `codex://threads/<id>` (real project paths stay intact; ephemeral sessions route to `~/Documents/Codex/YYYY-MM-DD/`).
+  - **→ Claude Code**: Writes `.ctxbaton/handoff.md` and launches a terminal in the target workspace running `claude` pre-loaded with the handoff prompt.
+  - **→ Google Antigravity**: Prefers the official local `ConversationService` API or `agy --add-dir -i` CLI to create a context-seeded conversation directly, gracefully falling back to clipboard + app activation.
+- **Advanced · Raw Native `--resume` Transfer**: Losslessly converts session logs between Claude Code and OpenAI Codex native JSONL formats so you can resume directly with `claude --resume` or `codex resume`.
 
-### 2. 毫秒级跨工具全文检索
-- 基于 `notify` 后台实时监听 `~/.claude`、`~/.codex`、`~/.gemini/antigravity`，指纹比对增量更新。
-- 流式 `.zst` 解压 + SQLite FTS5 全文索引，几百条超大会话可在百毫秒级完成检索与定位。
+### 2. Millisecond Cross-IDE Full-Text Search
+- Real-time background watching of `~/.claude`, `~/.codex`, and `~/.gemini/antigravity` via `notify` with fingerprint-based incremental indexing.
+- Streaming `.zst` decompression + SQLite FTS5 indexing searches hundreds of large sessions in milliseconds.
 
-### 3. 项目配置同步中枢（Config Hub）
-- 一眼查看项目下 `AGENTS.md` / `CLAUDE.md` 与三家工具的 MCP Server 配置状态。
-- 支持一键跨工具同步，所有写入前自动生成时间戳备份。
-
-### 4. 原生 macOS 桌面体验
-- **菜单栏常驻**：极简黑白 Template 托盘图标，关闭主窗口自动隐藏到菜单栏。
-- **全局快捷键**：随时随地 `⌘⇧H` 呼出交接窗口，支持**开机自启（Launch at Login）**。
-- **高克制视觉**：遵循 Apple HIG 规范，自动跟随 macOS 深浅色外观，支持中英文一键切换。
+### 3. Project Config Hub
+- Inspect `AGENTS.md`, `CLAUDE.md`, and MCP server configurations across all three tools in one place.
+- One-click cross-IDE synchronization with automatic timestamped backups before every write.
 
 ---
 
-## 架构概览
+## Architecture Overview
 
 ```mermaid
 flowchart LR
-  subgraph Sources["本地 AI 工具（只读监听）"]
+  subgraph Sources["Local AI Tools (Read-Only Watch)"]
     CC["Claude Code\n~/.claude"]
     CX["OpenAI Codex\n~/.codex"]
     AG["Google Antigravity\n~/.gemini/antigravity"]
   end
 
   subgraph Core["CtxBaton Rust Core (Tauri 2)"]
-    ADP["SessionAdapter 层\n流式解析 / 增量指纹"]
-    UCF["UCF 统一中间层\nSession · Event · Artifact"]
-    DB["SQLite + FTS5\n毫秒级本地索引"]
-    HO["Handoff 引擎\n规则 / LLM 压缩 / Git 快照 / Raw 直译"]
-    CFG["Config Hub\nAGENTS.md & MCP 同步"]
+    ADP["SessionAdapter Layer\nStreaming Parse / Incremental FP"]
+    UCF["UCF Intermediate Model\nSession · Event · Artifact"]
+    DB["SQLite + FTS5\nLocal Full-Text Index"]
+    HO["Handoff Engine\nRule / LLM / Git Diff / Raw Transfer"]
+    CFG["Config Hub\nAGENTS.md & MCP Sync"]
   end
 
-  subgraph Targets["零粘贴一键唤起"]
+  subgraph Targets["Zero-Paste Launchers"]
     TCC["Claude Code CLI"]
     TCX["Codex Desktop\ncodex://threads"]
     TAG["Antigravity\nAPI / agy CLI"]
@@ -73,15 +72,15 @@ flowchart LR
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 环境要求
+### Prerequisites
 
-- **macOS**（Apple Silicon 已完整验证）
+- **macOS** (Apple Silicon verified)
 - **Node.js** >= 20 & **pnpm** >= 9
-- **Rust** >= 1.80（通过 `rustup` 安装） & Xcode Command Line Tools
+- **Rust** >= 1.80 (via `rustup`) & Xcode Command Line Tools
 
-### 本地开发
+### Development
 
 ```bash
 git clone https://github.com/E7hanSun/CtxBaton.git
@@ -90,25 +89,25 @@ pnpm install
 pnpm tauri dev
 ```
 
-### 打包原生 `.app` 与 `.dmg`
+### Build Native `.app` & `.dmg`
 
 ```bash
 pnpm tauri build
 ```
 
-构建产物位于：
-- 应用包：`src-tauri/target/release/bundle/macos/CtxBaton.app`
-- 安装镜像：`src-tauri/target/release/bundle/dmg/CtxBaton_*.dmg`
+Generated bundles:
+- App bundle: `src-tauri/target/release/bundle/macos/CtxBaton.app`
+- Disk image: `src-tauri/target/release/bundle/dmg/CtxBaton_*.dmg`
 
-直接将 `CtxBaton.app` 拖入 `/Applications` 即可脱离开发环境常驻使用。
+Drag `CtxBaton.app` into `/Applications` to run standalone outside the dev environment.
 
-### 运行检查与测试
+### Checks & Tests
 
 ```bash
-# 前端类型检查与构建
+# Frontend typecheck & production build
 pnpm build
 
-# Rust Clippy 静态检查与单元测试
+# Rust Clippy & unit tests
 cd src-tauri
 cargo clippy --all-targets -- -D warnings
 cargo test
@@ -116,17 +115,17 @@ cargo test
 
 ---
 
-## 隐私与安全边界
+## Privacy & Safety Boundaries
 
-- **100% Local-First**：所有会话扫描、FTS5 索引与规则版交接包完全在本地完成，默认不发起任何外网请求。
-- **可选 LLM 压缩**：仅在你主动配置 API Key 并点击「AI 深度压缩」时，才会向你指定的模型端点（或本地 Ollama）发送当前待交接会话。密钥以 `0600` 权限仅保存在本地应用配置目录。
-- **只读与安全写入**：对三家工具的历史库保持只读；写回交接上下文仅通过官方 CLI / Deep Link / `.ctxbaton/handoff.md` 等安全通道进行，绝不篡改私有二进制数据库。
+- **100% Local-First**: All session scanning, FTS5 indexing, and rule-based handoff generation run entirely on your machine with zero outbound network calls by default.
+- **Opt-In LLM Compression**: Context is only sent to an LLM endpoint (including local Ollama) when you explicitly configure a provider and click **AI Compress**. API keys are stored locally with `0600` file permissions.
+- **Read-Only Discovery, Safe Handoff**: Third-party session stores are opened strictly read-only. Handoff delivery uses official CLIs, deep links, or `.ctxbaton/handoff.md`—never mutating private GUI binary databases.
 
 ---
 
-## 文档
+## Documentation
 
-- 架构与 UCF 规范：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
-- 三家工具真实存储 Schema 对照：[docs/SCHEMA_COMPARISON.md](./docs/SCHEMA_COMPARISON.md)
-- 新 IDE 适配器开发指南：[docs/CONTRIBUTING_ADAPTER.md](./docs/CONTRIBUTING_ADAPTER.md)
-- Agent 开发协作约定：[AGENTS.md](./AGENTS.md)
+- Architecture & UCF Specification: [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
+- Local Storage Schema Comparison: [docs/SCHEMA_COMPARISON.md](./docs/SCHEMA_COMPARISON.md)
+- Contributing a New IDE Adapter: [docs/CONTRIBUTING_ADAPTER.md](./docs/CONTRIBUTING_ADAPTER.md)
+- Agent Development Guide: [AGENTS.md](./AGENTS.md)

@@ -1,0 +1,131 @@
+<div align="center">
+  <img src="src-tauri/icons/128x128@2x.png" width="88" height="88" alt="CtxBaton" />
+  <h1>CtxBaton</h1>
+  <p><strong>Pass your context baton across Claude Code, OpenAI Codex, and Google Antigravity.</strong></p>
+  <p>开源、本地优先（Local-First）的跨 AI IDE 上下文枢纽 · 基于 Tauri 2 (Rust) + React 19</p>
+
+  <p>
+    <a href="./README.md">English</a> | <strong>简体中文</strong>
+  </p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2" />
+    <img src="https://img.shields.io/badge/Rust-Edition%202021-000000?logo=rust&logoColor=white" alt="Rust" />
+    <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
+    <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?logo=apple&logoColor=white" alt="macOS" />
+  </p>
+</div>
+
+---
+
+**CtxBaton** 不取代任何原生 AI IDE，而是运行在各家工具之上，帮你打破不同大模型与 IDE 之间的会话孤岛——把在一个工具里沉淀下来的上下文、代码改动与设计产物，像接力棒一样无缝交接给下一个 Agent 继续推进。
+
+## 核心能力
+
+### 1. 三步接力交接（Guided 1-2-3 Relay Pipeline）
+- **① 选会话**：按时间、工具、项目快速定位会话，自动过滤子代理/内部噪声线程，按真实工作区与临时会话智能归类。
+- **② 确认交接包**：实时预览与编辑高密度结构化交接包（核心目标、已完成变更、已否决方案、当前卡点、下一步指令），支持一键附带**实时 Git Diff 快照**与关联 Artifacts；提供**本地规则引擎（零延迟/零费用）**与**多厂商 LLM 深度压缩**（OpenAI-compatible / Anthropic / Gemini / Ollama）。
+- **③ 一键交给目标工具**（零粘贴自动唤起 + 实时进度弹窗）：
+  - **→ OpenAI Codex**：自动探测本机 / 内置 `CodexCLI`，后台创建带完整上下文的持久化会话，直接通过 `codex://threads/<id>` 在 Codex Desktop 中打开（真实工作区原样保留，临时会话自动归位到 `~/Documents/Codex/YYYY-MM-DD/`）。
+  - **→ Claude Code**：自动写入 `.ctxbaton/handoff.md`，并在对应工作区拉起终端直接载入 `claude` 续跑。
+  - **→ Google Antigravity**：优先通过官方本地 `ConversationService` 或 `agy --add-dir -i` CLI 直建带上下文会话，自动优雅降级至剪贴板并唤起应用。
+- **高级模式 · Raw Native `--resume` 直译**：支持 Claude Code ↔ OpenAI Codex 原生 JSONL 会话无损直译，生成可直接 `claude --resume` / `codex resume` 的原生会话文件。
+
+### 2. 毫秒级跨工具全文检索
+- 基于 `notify` 后台实时监听 `~/.claude`、`~/.codex`、`~/.gemini/antigravity`，指纹比对增量更新。
+- 流式 `.zst` 解压 + SQLite FTS5 全文索引，几百条超大会话可在百毫秒级完成检索与定位。
+
+### 3. 项目配置同步中枢（Config Hub）
+- 一眼查看项目下 `AGENTS.md` / `CLAUDE.md` 与三家工具的 MCP Server 配置状态。
+- 支持一键跨工具同步，所有写入前自动生成时间戳备份。
+
+---
+
+## 架构概览
+
+```mermaid
+flowchart LR
+  subgraph Sources["本地 AI 工具（只读监听）"]
+    CC["Claude Code\n~/.claude"]
+    CX["OpenAI Codex\n~/.codex"]
+    AG["Google Antigravity\n~/.gemini/antigravity"]
+  end
+
+  subgraph Core["CtxBaton Rust Core (Tauri 2)"]
+    ADP["SessionAdapter 层\n流式解析 / 增量指纹"]
+    UCF["UCF 统一中间层\nSession · Event · Artifact"]
+    DB["SQLite + FTS5\n毫秒级本地索引"]
+    HO["Handoff 引擎\n规则 / LLM 压缩 / Git 快照 / Raw 直译"]
+    CFG["Config Hub\nAGENTS.md & MCP 同步"]
+  end
+
+  subgraph Targets["零粘贴一键唤起"]
+    TCC["Claude Code CLI"]
+    TCX["Codex Desktop\ncodex://threads"]
+    TAG["Antigravity\nAPI / agy CLI"]
+  end
+
+  CC & CX & AG --> ADP --> UCF --> DB
+  UCF --> HO --> TCC & TCX & TAG
+  CFG -.-> CC & CX & AG
+```
+
+---
+
+## 快速开始
+
+### 环境要求
+
+- **macOS**（Apple Silicon 已完整验证）
+- **Node.js** >= 20 & **pnpm** >= 9
+- **Rust** >= 1.80（通过 `rustup` 安装） & Xcode Command Line Tools
+
+### 本地开发
+
+```bash
+git clone https://github.com/E7hanSun/CtxBaton.git
+cd CtxBaton
+pnpm install
+pnpm tauri dev
+```
+
+### 打包原生 `.app` 与 `.dmg`
+
+```bash
+pnpm tauri build
+```
+
+构建产物位于：
+- 应用包：`src-tauri/target/release/bundle/macos/CtxBaton.app`
+- 安装镜像：`src-tauri/target/release/bundle/dmg/CtxBaton_*.dmg`
+
+直接将 `CtxBaton.app` 拖入 `/Applications` 即可脱离开发环境常驻使用。
+
+### 运行检查与测试
+
+```bash
+# 前端类型检查与构建
+pnpm build
+
+# Rust Clippy 静态检查与单元测试
+cd src-tauri
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+---
+
+## 隐私与安全边界
+
+- **100% Local-First**：所有会话扫描、FTS5 索引与规则版交接包完全在本地完成，默认不发起任何外网请求。
+- **可选 LLM 压缩**：仅在你主动配置 API Key 并点击「AI 深度压缩」时，才会向你指定的模型端点（或本地 Ollama）发送当前待交接会话。密钥以 `0600` 权限仅保存在本地应用配置目录。
+- **只读与安全写入**：对三家工具的历史库保持只读；写回交接上下文仅通过官方 CLI / Deep Link / `.ctxbaton/handoff.md` 等安全通道进行，绝不篡改私有二进制数据库。
+
+---
+
+## 文档
+
+- 架构与 UCF 规范：[docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md)
+- 三家工具真实存储 Schema 对照：[docs/SCHEMA_COMPARISON.md](./docs/SCHEMA_COMPARISON.md)
+- 新 IDE 适配器开发指南：[docs/CONTRIBUTING_ADAPTER.md](./docs/CONTRIBUTING_ADAPTER.md)
+- Agent 开发协作约定：[AGENTS.md](./AGENTS.md)
