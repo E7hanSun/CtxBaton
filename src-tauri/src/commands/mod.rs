@@ -1,4 +1,21 @@
+//! Async Tauri IPC Commands exposed to the React frontend.
+//! All I/O and SQLite work runs on Tauri's blocking thread pool so the UI thread never stalls.
+
+use std::sync::{Arc, Mutex};
+
 use serde::Serialize;
+use tauri::State;
+
+use crate::adapters::{adapter_for, sync_all_adapters_lockfree, DEFAULT_MAX_EVENTS};
+use crate::db::{IndexDb, WorkspaceSummary};
+use crate::handoff::{
+    generate_smart_handoff, write_handoff_file, HandoffOptions, HandoffPackage,
+};
+use crate::ucf::{SearchHit, Session, SessionDetail, SourceTool, SyncSummary};
+
+pub struct AppState {
+    pub db: Arc<Mutex<IndexDb>>,
+}
 
 #[derive(Debug, Serialize)]
 pub struct HealthStatus {
@@ -14,4 +31,126 @@ pub fn health_check() -> HealthStatus {
         version: env!("CARGO_PKG_VERSION"),
         status: "ready",
     }
+}
+
+#[tauri::command]
+pub async fn sync_sessions(state: State<'_, AppState>) -> Result<SyncSummary, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || sync_all_adapters_lockfree(&db))
+        .await
+        .map_err(|e| format!("sync task failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn list_workspaces(state: State<'_, AppState>) -> Result<Vec<WorkspaceSummary>, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        guard.list_workspaces().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("list_workspaces task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn list_sessions(
+    state: State<'_, AppState>,
+    tool_filter: Option<SourceTool>,
+    workspace_filter: Option<String>,
+    include_archived: Option<bool>,
+    include_subagents: Option<bool>,
+    limit: Option<usize>,
+) -> Result<Vec<Session>, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        guard
+            .list_sessions(
+                tool_filter,
+                workspace_filter.as_deref(),
+                include_archived.unwrap_or(true),
+                include_subagents.unwrap_or(false),
+                limit.unwrap_or(200),
+            )
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("list_sessions task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn search_sessions(
+    state: State<'_, AppState>,
+    query: String,
+    tool_filter: Option<SourceTool>,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        guard
+            .search_sessions(&query, tool_filter, limit.unwrap_or(50))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("search_sessions task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn get_session_detail(
+    state: State<'_, AppState>,
+    session_id: String,
+    max_events: Option<usize>,
+) -> Result<SessionDetail, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = {
+            let guard = db.lock().map_err(|e| e.to_string())?;
+            guard
+                .get_session(&session_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Session not found: {session_id}"))?
+        };
+        let adapter = adapter_for(session.source_tool);
+        adapter
+            .load_detail(&session, max_events.unwrap_or(DEFAULT_MAX_EVENTS))
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("get_session_detail task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn generate_handoff(
+    state: State<'_, AppState>,
+    session_id: String,
+    options: HandoffOptions,
+) -> Result<HandoffPackage, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let session = {
+            let guard = db.lock().map_err(|e| e.to_string())?;
+            guard
+                .get_session(&session_id)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("Session not found: {session_id}"))?
+        };
+        let adapter = adapter_for(session.source_tool);
+        let detail = adapter
+            .load_detail(&session, DEFAULT_MAX_EVENTS)
+            .map_err(|e| e.to_string())?;
+        Ok(generate_smart_handoff(&detail, &options))
+    })
+    .await
+    .map_err(|e| format!("generate_handoff task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn export_handoff_file(
+    workspace_path: String,
+    markdown: String,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || write_handoff_file(&workspace_path, &markdown))
+        .await
+        .map_err(|e| format!("export_handoff_file task failed: {e}"))?
 }

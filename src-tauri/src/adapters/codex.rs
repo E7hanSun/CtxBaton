@@ -1,0 +1,600 @@
+//! Read-only adapter for OpenAI Codex (`~/.codex`).
+//!
+//! Strategy (calibrated against real local schema):
+//! 1. Read-only query `~/.codex/state_5.sqlite` (`threads` table) for fast metadata discovery.
+//! 2. Transparently stream both plain `.jsonl` and zstd-compressed `.zst` rollout files
+//!    (98%+ of historical Codex sessions are `.zst`).
+//! 3. Fallback to scanning `sessions/` and `archived_sessions/` if SQLite is absent.
+
+use std::io::BufRead;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags};
+use serde_json::Value;
+use walkdir::WalkDir;
+
+use crate::adapters::{
+    file_fingerprint, normalize_epoch_ms, open_maybe_zst, parse_timestamp_ms, AdapterError,
+    DiscoveredSession, SessionAdapter, MAX_EVENT_CONTENT_BYTES,
+};
+
+/// Deep-index full rollout contents for the N most recent Codex sessions during sync;
+/// older `.zst` archives index metadata/preview immediately and decompress lazily on open.
+const CODEX_DEEP_INDEX_LIMIT: usize = 35;
+use crate::ucf::{
+    make_preview, truncate_utf8, Event, EventRole, Session, SessionDetail, SourceTool, ToolKind,
+};
+
+pub struct CodexAdapter {
+    root_dir: PathBuf,
+}
+
+impl Default for CodexAdapter {
+    fn default() -> Self {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        Self {
+            root_dir: home.join(".codex"),
+        }
+    }
+}
+
+impl CodexAdapter {
+    pub fn new(root_dir: PathBuf) -> Self {
+        Self { root_dir }
+    }
+
+    fn state_db_path(&self) -> PathBuf {
+        self.root_dir.join("state_5.sqlite")
+    }
+
+    fn discover_from_sqlite(&self) -> Result<Vec<Session>, AdapterError> {
+        let db_path = self.state_db_path();
+        if !db_path.is_file() {
+            return Ok(Vec::new());
+        }
+
+        let conn = Connection::open_with_flags(
+            &db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+
+        let mut stmt = conn.prepare(
+            r#"
+            SELECT id,
+                   rollout_path,
+                   COALESCE(created_at_ms, created_at),
+                   COALESCE(updated_at_ms, updated_at),
+                   cwd,
+                   COALESCE(NULLIF(name, ''), NULLIF(title, ''), NULLIF(first_user_message, ''), id),
+                   COALESCE(NULLIF(preview, ''), NULLIF(first_user_message, ''), title),
+                   model,
+                   tokens_used,
+                   archived,
+                   git_branch,
+                   attached_thread_parent_id
+            FROM threads
+            ORDER BY COALESCE(updated_at_ms, updated_at) DESC
+            "#,
+        )?;
+
+        let rows = stmt.query_map([], |r| {
+            let native_id: String = r.get(0)?;
+            let rollout_path: String = r.get(1)?;
+            let created_raw: i64 = r.get(2)?;
+            let updated_raw: i64 = r.get(3)?;
+            let cwd: String = r.get(4)?;
+            let title_raw: String = r.get(5)?;
+            let preview_raw: String = r.get(6)?;
+            let model: Option<String> = r.get(7)?;
+            let tokens_used: i64 = r.get(8)?;
+            let archived: i64 = r.get(9)?;
+            let git_branch: Option<String> = r.get(10)?;
+            let parent_id: Option<String> = r.get(11)?;
+
+            Ok((
+                native_id,
+                rollout_path,
+                created_raw,
+                updated_raw,
+                cwd,
+                title_raw,
+                preview_raw,
+                model,
+                tokens_used,
+                archived,
+                git_branch,
+                parent_id,
+            ))
+        })?;
+
+        let mut sessions = Vec::new();
+        for row in rows {
+            let (
+                native_id,
+                rollout_path,
+                created_raw,
+                updated_raw,
+                cwd,
+                title_raw,
+                preview_raw,
+                model,
+                tokens_used,
+                archived,
+                git_branch,
+                parent_id,
+            ) = row?;
+
+            let resolved_path = resolve_codex_rollout_path(&self.root_dir, &rollout_path);
+            let (mtime_ms, size_bytes) = file_fingerprint(&resolved_path);
+            let created_at = normalize_epoch_ms(created_raw);
+            let updated_at = normalize_epoch_ms(updated_raw);
+
+            sessions.push(Session {
+                id: Session::make_id(SourceTool::Codex, &native_id),
+                native_id,
+                source_tool: SourceTool::Codex,
+                workspace_path: if cwd.is_empty() { None } else { Some(cwd) },
+                git_branch: git_branch.filter(|b| !b.is_empty()),
+                title: make_preview(&title_raw, 90),
+                preview: make_preview(&preview_raw, 180),
+                model: model.filter(|m| !m.is_empty()),
+                created_at,
+                updated_at: if updated_at > 0 { updated_at } else { mtime_ms },
+                token_estimate: tokens_used.max(0) as u64,
+                message_count: 0,
+                parent_session_id: parent_id
+                    .filter(|p| !p.is_empty())
+                    .map(|p| Session::make_id(SourceTool::Codex, &p)),
+                is_archived: archived != 0,
+                source_path: resolved_path.to_string_lossy().to_string(),
+                source_mtime_ms: mtime_ms,
+                source_size_bytes: size_bytes,
+            });
+        }
+        Ok(sessions)
+    }
+
+    fn discover_from_filesystem(&self) -> Vec<Session> {
+        let mut sessions = Vec::new();
+        for (sub, archived) in [("sessions", false), ("archived_sessions", true)] {
+            let dir = self.root_dir.join(sub);
+            if !dir.is_dir() {
+                continue;
+            }
+            for entry in WalkDir::new(&dir).into_iter().filter_map(|e| e.ok()) {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+                if ext != "jsonl" && ext != "zst" {
+                    continue;
+                }
+                if let Ok(Some(s)) = parse_codex_rollout_meta(path, archived) {
+                    sessions.push(s);
+                }
+            }
+        }
+        sessions
+    }
+}
+
+impl SessionAdapter for CodexAdapter {
+    fn tool(&self) -> SourceTool {
+        SourceTool::Codex
+    }
+
+    fn discover_sessions(&self) -> Result<Vec<Session>, AdapterError> {
+        if self.state_db_path().is_file() {
+            match self.discover_from_sqlite() {
+                Ok(list) if !list.is_empty() => return Ok(list),
+                _ => {}
+            }
+        }
+        Ok(self.discover_from_filesystem())
+    }
+
+    fn discover_with_bodies(&self) -> Result<Vec<DiscoveredSession>, AdapterError> {
+        let mut sessions = self.discover_sessions()?;
+        sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
+        Ok(sessions
+            .into_iter()
+            .enumerate()
+            .map(|(idx, session)| {
+                let inline_fts_body = if idx < CODEX_DEEP_INDEX_LIMIT {
+                    None
+                } else {
+                    Some(format!("{}\n{}", session.title, session.preview))
+                };
+                DiscoveredSession {
+                    session,
+                    inline_fts_body,
+                }
+            })
+            .collect())
+    }
+
+    fn load_detail(
+        &self,
+        session: &Session,
+        max_events: usize,
+    ) -> Result<SessionDetail, AdapterError> {
+        let path = Path::new(&session.source_path);
+        if !path.is_file() {
+            return Ok(SessionDetail {
+                session: session.clone(),
+                events: Vec::new(),
+                artifacts: Vec::new(),
+            });
+        }
+
+        let reader = open_maybe_zst(path)?;
+        let mut events = Vec::new();
+        let mut seq = 0u32;
+
+        // Bound total lines scanned so a 360MB rollout file stays responsive
+        for line in reader.lines().take(6000).flatten() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+            let ts = v
+                .get("timestamp")
+                .and_then(|s| s.as_str())
+                .and_then(parse_timestamp_ms);
+
+            match typ {
+                "response_item" => {
+                    let Some(payload) = v.get("payload") else {
+                        continue;
+                    };
+                    let ptype = payload.get("type").and_then(|s| s.as_str()).unwrap_or("");
+                    match ptype {
+                        "message" => {
+                            let role_str = payload.get("role").and_then(|s| s.as_str()).unwrap_or("");
+                            if role_str == "developer" || role_str == "system" {
+                                continue;
+                            }
+                            let role = if role_str == "user" {
+                                EventRole::User
+                            } else {
+                                EventRole::Assistant
+                            };
+                            let text = extract_codex_message_content(payload.get("content"));
+                            if !text.trim().is_empty() {
+                                seq += 1;
+                                events.push(Event {
+                                    seq,
+                                    role,
+                                    timestamp: ts,
+                                    content: truncate_utf8(&text, MAX_EVENT_CONTENT_BYTES),
+                                    tool_kind: None,
+                                    tool_name: None,
+                                    tool_input: None,
+                                    is_error: false,
+                                });
+                            }
+                        }
+                        "custom_tool_call" | "function_call" => {
+                            let name = payload
+                                .get("name")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("tool")
+                                .to_string();
+                            let raw_input = payload
+                                .get("input")
+                                .or_else(|| payload.get("arguments"))
+                                .map(|val| match val {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                });
+                            seq += 1;
+                            events.push(Event {
+                                seq,
+                                role: EventRole::Tool,
+                                timestamp: ts,
+                                content: format!("Call `{name}`"),
+                                tool_kind: Some(ToolKind::classify(&name)),
+                                tool_name: Some(name),
+                                tool_input: raw_input.map(|s| truncate_utf8(&s, 2048)),
+                                is_error: false,
+                            });
+                        }
+                        "custom_tool_call_output" | "function_call_output" => {
+                            let out = payload
+                                .get("output")
+                                .and_then(|s| s.as_str())
+                                .unwrap_or("");
+                            if !out.trim().is_empty() {
+                                seq += 1;
+                                events.push(Event {
+                                    seq,
+                                    role: EventRole::Tool,
+                                    timestamp: ts,
+                                    content: truncate_utf8(out, 4096),
+                                    tool_kind: None,
+                                    tool_name: Some("tool_output".to_string()),
+                                    tool_input: None,
+                                    is_error: out.contains("exit code")
+                                        && !out.contains("exit code: 0"),
+                                });
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                "compacted" => {
+                    if let Some(msg) = v
+                        .get("payload")
+                        .and_then(|p| p.get("message"))
+                        .and_then(|s| s.as_str())
+                        && !msg.trim().is_empty() {
+                            seq += 1;
+                            events.push(Event {
+                                seq,
+                                role: EventRole::System,
+                                timestamp: ts,
+                                content: format!(
+                                    "[Compacted Context] {}",
+                                    truncate_utf8(msg, 4096)
+                                ),
+                                tool_kind: None,
+                                tool_name: None,
+                                tool_input: None,
+                                is_error: false,
+                            });
+                        }
+                }
+                _ => {}
+            }
+
+            if events.len() >= max_events {
+                break;
+            }
+        }
+
+        let mut updated_session = session.clone();
+        if updated_session.message_count == 0 {
+            updated_session.message_count = events.len() as u32;
+        }
+
+        Ok(SessionDetail {
+            session: updated_session,
+            events,
+            artifacts: Vec::new(),
+        })
+    }
+
+    fn extract_fts_body(
+        &self,
+        session: &Session,
+        max_bytes: usize,
+    ) -> Result<String, AdapterError> {
+        let path = Path::new(&session.source_path);
+        if !path.is_file() {
+            return Ok(session.preview.clone());
+        }
+
+        let reader = open_maybe_zst(path)?;
+        let mut buf = String::new();
+
+        // Stream until byte budget is met so 360MB rollouts are indexed in milliseconds
+        for line in reader.lines().take(2500).flatten() {
+            if buf.len() >= max_bytes {
+                break;
+            }
+            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+                continue;
+            };
+            if v.get("type").and_then(|s| s.as_str()) != Some("response_item") {
+                continue;
+            }
+            let Some(payload) = v.get("payload") else {
+                continue;
+            };
+            if payload.get("type").and_then(|s| s.as_str()) == Some("message") {
+                let role = payload.get("role").and_then(|s| s.as_str()).unwrap_or("");
+                if role == "user" || role == "assistant" {
+                    let txt = extract_codex_message_content(payload.get("content"));
+                    if !txt.trim().is_empty() {
+                        buf.push_str(&truncate_utf8(&txt, 2048));
+                        buf.push('\n');
+                    }
+                }
+            }
+        }
+        Ok(truncate_utf8(&buf, max_bytes))
+    }
+}
+
+fn resolve_codex_rollout_path(root_dir: &Path, raw: &str) -> PathBuf {
+    let direct = PathBuf::from(raw);
+    if direct.is_file() {
+        return direct;
+    }
+    // Codex compresses older `.jsonl` into `.jsonl.zst` or `.zst`
+    let with_zst = PathBuf::from(format!("{raw}.zst"));
+    if with_zst.is_file() {
+        return with_zst;
+    }
+    if let Some(stem) = raw.strip_suffix(".jsonl") {
+        let alt_zst = PathBuf::from(format!("{stem}.zst"));
+        if alt_zst.is_file() {
+            return alt_zst;
+        }
+    }
+    // Check relative to root_dir as fallback
+    let rel = root_dir.join(raw);
+    if rel.is_file() {
+        return rel;
+    }
+    direct
+}
+
+fn parse_codex_rollout_meta(path: &Path, is_archived: bool) -> Result<Option<Session>, AdapterError> {
+    let (mtime_ms, size_bytes) = file_fingerprint(path);
+    let reader = open_maybe_zst(path)?;
+
+    let mut native_id = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("codex")
+        .to_string();
+    let mut cwd: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut first_user: Option<String> = None;
+    let mut created_at: i64 = 0;
+
+    for line in reader.lines().take(300).flatten() {
+        let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+        if created_at == 0
+            && let Some(ts) = v
+                .get("timestamp")
+                .and_then(|s| s.as_str())
+                .and_then(parse_timestamp_ms)
+            {
+                created_at = ts;
+            }
+        match typ {
+            "session_meta" => {
+                if let Some(p) = v.get("payload") {
+                    if let Some(id) = p
+                        .get("id")
+                        .or_else(|| p.get("session_id"))
+                        .and_then(|s| s.as_str())
+                    {
+                        native_id = id.to_string();
+                    }
+                    if cwd.is_none() {
+                        cwd = p.get("cwd").and_then(|s| s.as_str()).map(|s| s.to_string());
+                    }
+                }
+            }
+            "turn_context" => {
+                if let Some(p) = v.get("payload") {
+                    if model.is_none() {
+                        model = p.get("model").and_then(|s| s.as_str()).map(|s| s.to_string());
+                    }
+                    if cwd.is_none() {
+                        cwd = p.get("cwd").and_then(|s| s.as_str()).map(|s| s.to_string());
+                    }
+                }
+            }
+            "response_item" => {
+                if first_user.is_none()
+                    && let Some(p) = v.get("payload")
+                        && p.get("type").and_then(|s| s.as_str()) == Some("message")
+                            && p.get("role").and_then(|s| s.as_str()) == Some("user")
+                        {
+                            let txt = extract_codex_message_content(p.get("content"));
+                            if !txt.trim().is_empty() {
+                                first_user = Some(txt);
+                            }
+                        }
+            }
+            _ => {}
+        }
+    }
+
+    let title = first_user
+        .as_deref()
+        .map(|t| make_preview(t, 80))
+        .unwrap_or_else(|| format!("Codex Session {}", &native_id[..native_id.len().min(8)]));
+    let preview = first_user
+        .as_deref()
+        .map(|t| make_preview(t, 180))
+        .unwrap_or_else(|| title.clone());
+
+    Ok(Some(Session {
+        id: Session::make_id(SourceTool::Codex, &native_id),
+        native_id,
+        source_tool: SourceTool::Codex,
+        workspace_path: cwd,
+        git_branch: None,
+        title,
+        preview,
+        model,
+        created_at: if created_at > 0 { created_at } else { mtime_ms },
+        updated_at: mtime_ms,
+        token_estimate: 0,
+        message_count: 0,
+        parent_session_id: None,
+        is_archived,
+        source_path: path.to_string_lossy().to_string(),
+        source_mtime_ms: mtime_ms,
+        source_size_bytes: size_bytes,
+    }))
+}
+
+fn extract_codex_message_content(content: Option<&Value>) -> String {
+    let Some(c) = content else {
+        return String::new();
+    };
+    if let Some(s) = c.as_str() {
+        return s.to_string();
+    }
+    if let Some(arr) = c.as_array() {
+        let mut parts = Vec::new();
+        for blk in arr {
+            if let Some(txt) = blk.get("text").and_then(|s| s.as_str()) {
+                parts.push(txt.to_string());
+            }
+        }
+        return parts.join("\n");
+    }
+    String::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::io::Write;
+    use tempfile::tempdir;
+
+    #[test]
+    fn test_codex_jsonl_and_zst_fixtures() {
+        let dir = tempdir().unwrap();
+        let sess_dir = dir.path().join("sessions").join("2026").join("12").join("18");
+        fs::create_dir_all(&sess_dir).unwrap();
+
+        let rollout = r#"{"ordinal":0,"timestamp":"2026-12-18T06:00:00Z","type":"session_meta","payload":{"id":"codex-1","cwd":"/Users/demo/ctxbaton"}}
+{"ordinal":1,"timestamp":"2026-12-18T06:00:01Z","type":"turn_context","payload":{"model":"gpt-5.3-codex","cwd":"/Users/demo/ctxbaton"}}
+{"ordinal":2,"timestamp":"2026-12-18T06:00:02Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Add zstd decompression"}]}}
+{"ordinal":3,"timestamp":"2026-12-18T06:00:03Z","type":"response_item","payload":{"type":"custom_tool_call","call_id":"c1","name":"exec","input":"cargo test"}}
+{"ordinal":4,"timestamp":"2026-12-18T06:00:04Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Added zstd streaming support."}]}}
+"#;
+
+        // Write zstd-compressed rollout file
+        let zst_path = sess_dir.join("rollout-2026-12-18T06-00-00-codex-1.zst");
+        let file = fs::File::create(&zst_path).unwrap();
+        let mut encoder = zstd::stream::write::Encoder::new(file, 3).unwrap();
+        encoder.write_all(rollout.as_bytes()).unwrap();
+        encoder.finish().unwrap();
+
+        let adapter = CodexAdapter::new(dir.path().to_path_buf());
+        let sessions = adapter.discover_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        assert_eq!(sessions[0].native_id, "codex-1");
+        assert_eq!(sessions[0].model.as_deref(), Some("gpt-5.3-codex"));
+        assert_eq!(
+            sessions[0].workspace_path.as_deref(),
+            Some("/Users/demo/ctxbaton")
+        );
+
+        let detail = adapter.load_detail(&sessions[0], 50).unwrap();
+        assert_eq!(detail.events.len(), 3);
+        assert_eq!(detail.events[1].tool_kind, Some(ToolKind::RunCommand));
+
+        let fts = adapter.extract_fts_body(&sessions[0], 4096).unwrap();
+        assert!(fts.contains("zstd decompression"));
+        assert!(fts.contains("streaming support"));
+    }
+}

@@ -1,1 +1,593 @@
 //! SQLite + FTS5 local session index and full-text search.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::ucf::{SearchHit, Session, SourceTool};
+
+#[derive(Debug, Error)]
+pub enum DbError {
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WorkspaceSummary {
+    pub workspace_path: String,
+    pub session_count: u32,
+    pub latest_updated_at: i64,
+    pub tools: Vec<SourceTool>,
+}
+
+pub struct IndexDb {
+    conn: Connection,
+}
+
+impl IndexDb {
+    pub fn default_path() -> PathBuf {
+        let base = dirs::data_local_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        base.join("CtxBaton").join("index.db")
+    }
+
+    pub fn open(path: &Path) -> Result<Self, DbError> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        let db = Self { conn };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    pub fn open_in_memory() -> Result<Self, DbError> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self { conn };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<(), DbError> {
+        self.conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                id TEXT PRIMARY KEY,
+                native_id TEXT NOT NULL,
+                source_tool TEXT NOT NULL,
+                workspace_path TEXT,
+                git_branch TEXT,
+                title TEXT NOT NULL,
+                preview TEXT NOT NULL DEFAULT '',
+                model TEXT,
+                created_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                token_estimate INTEGER NOT NULL DEFAULT 0,
+                message_count INTEGER NOT NULL DEFAULT 0,
+                parent_session_id TEXT,
+                is_archived INTEGER NOT NULL DEFAULT 0,
+                source_path TEXT NOT NULL,
+                source_mtime_ms INTEGER NOT NULL DEFAULT 0,
+                source_size_bytes INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_sessions_tool ON sessions(source_tool);
+            CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace_path);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
+                session_id UNINDEXED,
+                title,
+                workspace_path,
+                preview,
+                body,
+                tokenize = 'unicode61 remove_diacritics 2'
+            );
+            "#,
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_sessions_batch(
+        &mut self,
+        items: &[(Session, String)],
+    ) -> Result<(), DbError> {
+        if items.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut upsert_stmt = tx.prepare(
+                r#"
+                INSERT INTO sessions (
+                    id, native_id, source_tool, workspace_path, git_branch,
+                    title, preview, model, created_at, updated_at,
+                    token_estimate, message_count, parent_session_id, is_archived,
+                    source_path, source_mtime_ms, source_size_bytes
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5,
+                    ?6, ?7, ?8, ?9, ?10,
+                    ?11, ?12, ?13, ?14,
+                    ?15, ?16, ?17
+                )
+                ON CONFLICT(id) DO UPDATE SET
+                    native_id = excluded.native_id,
+                    source_tool = excluded.source_tool,
+                    workspace_path = excluded.workspace_path,
+                    git_branch = excluded.git_branch,
+                    title = excluded.title,
+                    preview = excluded.preview,
+                    model = excluded.model,
+                    created_at = excluded.created_at,
+                    updated_at = excluded.updated_at,
+                    token_estimate = excluded.token_estimate,
+                    message_count = excluded.message_count,
+                    parent_session_id = excluded.parent_session_id,
+                    is_archived = excluded.is_archived,
+                    source_path = excluded.source_path,
+                    source_mtime_ms = excluded.source_mtime_ms,
+                    source_size_bytes = excluded.source_size_bytes
+                "#,
+            )?;
+            let mut del_fts =
+                tx.prepare("DELETE FROM sessions_fts WHERE session_id = ?1")?;
+            let mut ins_fts = tx.prepare(
+                "INSERT INTO sessions_fts (session_id, title, workspace_path, preview, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+
+            for (session, fts_body) in items {
+                upsert_stmt.execute(params![
+                    session.id,
+                    session.native_id,
+                    session.source_tool.as_str(),
+                    session.workspace_path,
+                    session.git_branch,
+                    session.title,
+                    session.preview,
+                    session.model,
+                    session.created_at,
+                    session.updated_at,
+                    session.token_estimate as i64,
+                    session.message_count as i64,
+                    session.parent_session_id,
+                    if session.is_archived { 1 } else { 0 },
+                    session.source_path,
+                    session.source_mtime_ms,
+                    session.source_size_bytes as i64,
+                ])?;
+                del_fts.execute(params![session.id])?;
+                ins_fts.execute(params![
+                    session.id,
+                    session.title,
+                    session.workspace_path.as_deref().unwrap_or(""),
+                    session.preview,
+                    fts_body,
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn load_all_fingerprints(
+        &self,
+    ) -> Result<std::collections::HashMap<String, (i64, u64)>, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, source_mtime_ms, source_size_bytes FROM sessions")?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                (r.get::<_, i64>(1)?, r.get::<_, i64>(2)? as u64),
+            ))
+        })?;
+        let mut map = std::collections::HashMap::new();
+        for r in rows {
+            let (id, fp) = r?;
+            map.insert(id, fp);
+        }
+        Ok(map)
+    }
+
+    /// Remove stale `history:` fallback rows beyond the latest synced set.
+    pub fn prune_stale_history_sessions(
+        &mut self,
+        keep_ids: &std::collections::HashSet<String>,
+    ) -> Result<usize, DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id FROM sessions WHERE source_path LIKE 'history:%'")?;
+        let existing: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .filter_map(|r| r.ok())
+            .collect();
+        drop(stmt);
+
+        let to_remove: Vec<String> = existing
+            .into_iter()
+            .filter(|id| !keep_ids.contains(id))
+            .collect();
+        if to_remove.is_empty() {
+            return Ok(0);
+        }
+
+        let tx = self.conn.transaction()?;
+        {
+            let mut del_s = tx.prepare("DELETE FROM sessions WHERE id = ?1")?;
+            let mut del_f = tx.prepare("DELETE FROM sessions_fts WHERE session_id = ?1")?;
+            for id in &to_remove {
+                del_s.execute(params![id])?;
+                del_f.execute(params![id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(to_remove.len())
+    }
+
+    pub fn get_fingerprint(&self, session_id: &str) -> Result<Option<(i64, u64)>, DbError> {
+        let row = self
+            .conn
+            .query_row(
+                "SELECT source_mtime_ms, source_size_bytes FROM sessions WHERE id = ?1",
+                params![session_id],
+                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? as u64)),
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn upsert_session(&mut self, session: &Session, fts_body: &str) -> Result<(), DbError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            r#"
+            INSERT INTO sessions (
+                id, native_id, source_tool, workspace_path, git_branch,
+                title, preview, model, created_at, updated_at,
+                token_estimate, message_count, parent_session_id, is_archived,
+                source_path, source_mtime_ms, source_size_bytes
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14,
+                ?15, ?16, ?17
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                native_id = excluded.native_id,
+                source_tool = excluded.source_tool,
+                workspace_path = excluded.workspace_path,
+                git_branch = excluded.git_branch,
+                title = excluded.title,
+                preview = excluded.preview,
+                model = excluded.model,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                token_estimate = excluded.token_estimate,
+                message_count = excluded.message_count,
+                parent_session_id = excluded.parent_session_id,
+                is_archived = excluded.is_archived,
+                source_path = excluded.source_path,
+                source_mtime_ms = excluded.source_mtime_ms,
+                source_size_bytes = excluded.source_size_bytes
+            "#,
+            params![
+                session.id,
+                session.native_id,
+                session.source_tool.as_str(),
+                session.workspace_path,
+                session.git_branch,
+                session.title,
+                session.preview,
+                session.model,
+                session.created_at,
+                session.updated_at,
+                session.token_estimate as i64,
+                session.message_count as i64,
+                session.parent_session_id,
+                if session.is_archived { 1 } else { 0 },
+                session.source_path,
+                session.source_mtime_ms,
+                session.source_size_bytes as i64,
+            ],
+        )?;
+
+        tx.execute(
+            "DELETE FROM sessions_fts WHERE session_id = ?1",
+            params![session.id],
+        )?;
+        tx.execute(
+            "INSERT INTO sessions_fts (session_id, title, workspace_path, preview, body) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                session.id,
+                session.title,
+                session.workspace_path.as_deref().unwrap_or(""),
+                session.preview,
+                fts_body,
+            ],
+        )?;
+
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_session(&self, session_id: &str) -> Result<Option<Session>, DbError> {
+        let row = self
+            .conn
+            .query_row(
+                r#"
+                SELECT id, native_id, source_tool, workspace_path, git_branch,
+                       title, preview, model, created_at, updated_at,
+                       token_estimate, message_count, parent_session_id, is_archived,
+                       source_path, source_mtime_ms, source_size_bytes
+                FROM sessions WHERE id = ?1
+                "#,
+                params![session_id],
+                row_to_session,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn list_sessions(
+        &self,
+        tool_filter: Option<SourceTool>,
+        workspace_filter: Option<&str>,
+        include_archived: bool,
+        include_subagents: bool,
+        limit: usize,
+    ) -> Result<Vec<Session>, DbError> {
+        let mut sql = String::from(
+            r#"
+            SELECT id, native_id, source_tool, workspace_path, git_branch,
+                   title, preview, model, created_at, updated_at,
+                   token_estimate, message_count, parent_session_id, is_archived,
+                   source_path, source_mtime_ms, source_size_bytes
+            FROM sessions
+            WHERE 1=1
+            "#,
+        );
+        let mut bind_values: Vec<rusqlite::types::Value> = Vec::new();
+
+        if let Some(tool) = tool_filter {
+            sql.push_str(" AND source_tool = ?");
+            bind_values.push(tool.as_str().to_string().into());
+        }
+        if let Some(ws) = workspace_filter
+            && !ws.is_empty() {
+                sql.push_str(" AND workspace_path = ?");
+                bind_values.push(ws.to_string().into());
+            }
+        if !include_archived {
+            sql.push_str(" AND is_archived = 0");
+        }
+        if !include_subagents {
+            sql.push_str(" AND (parent_session_id IS NULL OR parent_session_id = '')");
+        }
+
+        sql.push_str(" ORDER BY updated_at DESC LIMIT ?");
+        bind_values.push((limit as i64).into());
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), row_to_session)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_workspaces(&self) -> Result<Vec<WorkspaceSummary>, DbError> {
+        let mut stmt = self.conn.prepare(
+            r#"
+            SELECT workspace_path,
+                   COUNT(*) AS cnt,
+                   MAX(updated_at) AS latest,
+                   GROUP_CONCAT(DISTINCT source_tool) AS tools
+            FROM sessions
+            WHERE workspace_path IS NOT NULL AND workspace_path != ''
+              AND (parent_session_id IS NULL OR parent_session_id = '')
+            GROUP BY workspace_path
+            ORDER BY latest DESC
+            "#,
+        )?;
+
+        let rows = stmt.query_map([], |r| {
+            let ws: String = r.get(0)?;
+            let count: i64 = r.get(1)?;
+            let latest: i64 = r.get(2)?;
+            let tools_csv: String = r.get::<_, Option<String>>(3)?.unwrap_or_default();
+            let tools = tools_csv
+                .split(',')
+                .filter_map(SourceTool::parse)
+                .collect();
+            Ok(WorkspaceSummary {
+                workspace_path: ws,
+                session_count: count as u32,
+                latest_updated_at: latest,
+                tools,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn search_sessions(
+        &self,
+        raw_query: &str,
+        tool_filter: Option<SourceTool>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>, DbError> {
+        let fts_query = build_safe_fts_query(raw_query);
+        if fts_query.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut sql = String::from(
+            r#"
+            SELECT s.id, s.native_id, s.source_tool, s.workspace_path, s.git_branch,
+                   s.title, s.preview, s.model, s.created_at, s.updated_at,
+                   s.token_estimate, s.message_count, s.parent_session_id, s.is_archived,
+                   s.source_path, s.source_mtime_ms, s.source_size_bytes,
+                   snippet(sessions_fts, 4, '<mark>', '</mark>', '…', 24) AS snip,
+                   bm25(sessions_fts, 5.0, 2.0, 2.0, 1.0) AS rank
+            FROM sessions_fts
+            JOIN sessions s ON s.id = sessions_fts.session_id
+            WHERE sessions_fts MATCH ?1
+            "#,
+        );
+
+        let mut bind_values: Vec<rusqlite::types::Value> = vec![fts_query.into()];
+        if let Some(tool) = tool_filter {
+            sql.push_str(" AND s.source_tool = ?2");
+            bind_values.push(tool.as_str().to_string().into());
+            sql.push_str(" ORDER BY rank ASC, s.updated_at DESC LIMIT ?3");
+        } else {
+            sql.push_str(" ORDER BY rank ASC, s.updated_at DESC LIMIT ?2");
+        }
+        bind_values.push((limit as i64).into());
+
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), |r| {
+            let session = row_to_session(r)?;
+            let snippet: String = r.get::<_, Option<String>>(17)?.unwrap_or_default();
+            let rank: f64 = r.get(18)?;
+            Ok(SearchHit {
+                session,
+                snippet,
+                rank,
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn count_by_tool(&self) -> Result<(usize, usize, usize), DbError> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT source_tool, COUNT(*) FROM sessions GROUP BY source_tool")?;
+        let mut cc = 0;
+        let mut codex = 0;
+        let mut agy = 0;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+        for r in rows {
+            let (tool, cnt) = r?;
+            match tool.as_str() {
+                "claude_code" => cc = cnt as usize,
+                "codex" => codex = cnt as usize,
+                "antigravity" => agy = cnt as usize,
+                _ => {}
+            }
+        }
+        Ok((cc, codex, agy))
+    }
+}
+
+fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    let tool_str: String = r.get(2)?;
+    let source_tool = SourceTool::parse(&tool_str).unwrap_or(SourceTool::ClaudeCode);
+    Ok(Session {
+        id: r.get(0)?,
+        native_id: r.get(1)?,
+        source_tool,
+        workspace_path: r.get(3)?,
+        git_branch: r.get(4)?,
+        title: r.get(5)?,
+        preview: r.get(6)?,
+        model: r.get(7)?,
+        created_at: r.get(8)?,
+        updated_at: r.get(9)?,
+        token_estimate: r.get::<_, i64>(10)? as u64,
+        message_count: r.get::<_, i64>(11)? as u32,
+        parent_session_id: r.get(12)?,
+        is_archived: r.get::<_, i64>(13)? != 0,
+        source_path: r.get(14)?,
+        source_mtime_ms: r.get(15)?,
+        source_size_bytes: r.get::<_, i64>(16)? as u64,
+    })
+}
+
+/// Convert arbitrary user query into safe FTS5 prefix tokens so punctuation like
+/// `foo-bar`, `src/main.rs`, or `E0308:` never triggers SQLite FTS5 syntax errors.
+fn build_safe_fts_query(raw: &str) -> String {
+    raw.split_whitespace()
+        .filter_map(|tok| {
+            let cleaned = tok.replace('"', "");
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(format!("\"{cleaned}\"*"))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_session(id: &str, tool: SourceTool, title: &str, ws: &str) -> Session {
+        Session {
+            id: Session::make_id(tool, id),
+            native_id: id.to_string(),
+            source_tool: tool,
+            workspace_path: Some(ws.to_string()),
+            git_branch: Some("main".to_string()),
+            title: title.to_string(),
+            preview: "preview text".to_string(),
+            model: Some("test-model".to_string()),
+            created_at: 1_700_000_000_000,
+            updated_at: 1_700_000_001_000,
+            token_estimate: 1200,
+            message_count: 6,
+            parent_session_id: None,
+            is_archived: false,
+            source_path: "/tmp/sample.jsonl".to_string(),
+            source_mtime_ms: 1_700_000_001_000,
+            source_size_bytes: 2048,
+        }
+    }
+
+    #[test]
+    fn test_upsert_and_fts_search() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let s1 = sample_session("a1", SourceTool::Codex, "Fix OAuth refresh token", "/repo/app");
+        let s2 = sample_session(
+            "b2",
+            SourceTool::Antigravity,
+            "Design CtxBaton UCF",
+            "/repo/ctxbaton",
+        );
+
+        db.upsert_session(&s1, "encountered 401 unauthorized in oauth_refresh.rs")
+            .unwrap();
+        db.upsert_session(&s2, "universal context format with sqlite fts5 search")
+            .unwrap();
+
+        let hits = db.search_sessions("oauth_refresh.rs", None, 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session.native_id, "a1");
+        assert!(hits[0].snippet.contains("<mark>"));
+
+        let workspaces = db.list_workspaces().unwrap();
+        assert_eq!(workspaces.len(), 2);
+
+        let fp = db.get_fingerprint(&s1.id).unwrap();
+        assert_eq!(fp, Some((1_700_000_001_000, 2048)));
+    }
+}
