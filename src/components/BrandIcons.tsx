@@ -98,7 +98,7 @@ export function AntigravityIcon({
 }
 
 /**
- * CtxBaton overlapping context cards + diagonal baton mark (matches Option 3 app icon).
+ * CtxBaton overlapping context cards + CLI `>_` mark (matches app icon).
  */
 export function CtxBatonMark({
   size = 18,
@@ -126,17 +126,24 @@ export function CtxBatonMark({
         opacity="0.45"
       />
       <rect
-        x="9.5"
-        y="9.5"
-        width="11"
-        height="11"
+        x="9.2"
+        y="9.2"
+        width="11.3"
+        height="11.3"
         rx="2.6"
         fill="currentColor"
       />
       <path
-        d="M12.8 17.2L17.2 12.8"
+        d="M12.2 13L14.4 14.9L12.2 16.8"
         stroke="var(--bg)"
-        strokeWidth="2.1"
+        strokeWidth="1.75"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M15.8 16.8H18.1"
+        stroke="var(--bg)"
+        strokeWidth="1.75"
         strokeLinecap="round"
       />
     </svg>
