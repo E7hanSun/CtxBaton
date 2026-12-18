@@ -169,6 +169,8 @@ function App() {
             })}
           </div>
 
+          <div data-tauri-drag-region className="flex-1 h-full min-w-[24px]" />
+
           <div className="flex items-center gap-2 text-[12px]">
             {syncSummary && (
               <span className="hidden sm:inline text-[11.5px] text-[var(--label-3)] mr-1">
