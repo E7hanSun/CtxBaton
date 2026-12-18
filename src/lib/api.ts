@@ -1,7 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  AppSettings,
   HandoffOptions,
   HandoffPackage,
+  HandoffTarget,
+  LaunchResult,
   SearchHit,
   Session,
   SessionDetail,
@@ -43,10 +46,28 @@ export const api = {
       maxEvents,
     }),
 
+  getSettings: () => invoke<AppSettings>("get_settings"),
+
+  saveSettings: (settings: AppSettings) =>
+    invoke<void>("save_settings", { settings }),
+
   generateHandoff: (sessionId: string, options: HandoffOptions) =>
     invoke<HandoffPackage>("generate_handoff", {
       sessionId,
       options,
+    }),
+
+  launchHandoffTarget: (params: {
+    target: HandoffTarget;
+    workspacePath: string | null;
+    title: string;
+    markdown: string;
+  }) =>
+    invoke<LaunchResult>("launch_handoff_target", {
+      target: params.target,
+      workspacePath: params.workspacePath,
+      title: params.title,
+      markdown: params.markdown,
     }),
 
   exportHandoffFile: (workspacePath: string, markdown: string) =>

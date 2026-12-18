@@ -3,6 +3,10 @@
 //! Produces a compact, structured 5-section handoff brief from UCF session detail,
 //! Markdown artifacts, and live Git repository state.
 
+pub mod launcher;
+pub mod llm;
+pub mod settings;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
@@ -41,6 +45,8 @@ pub struct HandoffOptions {
     #[serde(default = "default_recent_turns")]
     pub max_recent_turns: usize,
     pub custom_next_step: Option<String>,
+    #[serde(default)]
+    pub use_llm: bool,
 }
 
 fn default_true() -> bool {
@@ -55,6 +61,7 @@ fn default_recent_turns() -> usize {
 pub struct HandoffPackage {
     pub markdown: String,
     pub estimated_tokens: usize,
+    pub compression_mode: String,
     pub suggested_file_path: Option<String>,
     pub cli_launch_command: Option<String>,
     pub repo_snapshot: Option<RepoSnapshot>,
@@ -325,6 +332,7 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
     HandoffPackage {
         markdown: md,
         estimated_tokens,
+        compression_mode: "rule_based".to_string(),
         suggested_file_path,
         cli_launch_command,
         repo_snapshot,

@@ -28,7 +28,10 @@ pub fn run() {
             commands::list_sessions,
             commands::search_sessions,
             commands::get_session_detail,
+            commands::get_settings,
+            commands::save_settings,
             commands::generate_handoff,
+            commands::launch_handoff_target,
             commands::export_handoff_file,
         ])
         .run(tauri::generate_context!())

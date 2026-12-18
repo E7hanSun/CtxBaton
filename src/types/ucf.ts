@@ -93,6 +93,7 @@ export interface HandoffOptions {
   include_artifacts: boolean;
   max_recent_turns: number;
   custom_next_step: string | null;
+  use_llm?: boolean;
 }
 
 export interface RepoSnapshot {
@@ -106,7 +107,39 @@ export interface RepoSnapshot {
 export interface HandoffPackage {
   markdown: string;
   estimated_tokens: number;
+  compression_mode: string;
   suggested_file_path: string | null;
   cli_launch_command: string | null;
   repo_snapshot: RepoSnapshot | null;
+}
+
+export type LlmProvider =
+  | "none"
+  | "openai_compatible"
+  | "anthropic"
+  | "gemini"
+  | "ollama";
+
+export type TerminalPreference = "auto" | "terminal" | "iterm";
+
+export interface AppSettings {
+  llm: {
+    provider: LlmProvider;
+    base_url: string;
+    api_key: string;
+    model: string;
+  };
+  launcher: {
+    terminal: TerminalPreference;
+    antigravity_ls_address: string;
+    antigravity_csrf_token: string;
+  };
+}
+
+export interface LaunchResult {
+  launched: boolean;
+  method: string;
+  message: string;
+  handoff_file: string | null;
+  conversation_id: string | null;
 }

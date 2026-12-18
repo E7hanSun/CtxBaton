@@ -8,8 +8,11 @@ use tauri::State;
 
 use crate::adapters::{adapter_for, sync_all_adapters_lockfree, DEFAULT_MAX_EVENTS};
 use crate::db::{IndexDb, WorkspaceSummary};
+use crate::handoff::launcher::{launch_handoff, LaunchResult};
+use crate::handoff::llm::compress_with_llm;
+use crate::handoff::settings::AppSettings;
 use crate::handoff::{
-    generate_smart_handoff, write_handoff_file, HandoffOptions, HandoffPackage,
+    generate_smart_handoff, write_handoff_file, HandoffOptions, HandoffPackage, HandoffTarget,
 };
 use crate::ucf::{SearchHit, Session, SessionDetail, SourceTool, SyncSummary};
 
@@ -121,13 +124,31 @@ pub async fn get_session_detail(
 }
 
 #[tauri::command]
+pub async fn get_settings() -> Result<AppSettings, String> {
+    tauri::async_runtime::spawn_blocking(AppSettings::load)
+        .await
+        .map_err(|e| format!("get_settings failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn save_settings(settings: AppSettings) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || settings.save())
+        .await
+        .map_err(|e| format!("save_settings failed: {e}"))?
+}
+
+#[tauri::command]
 pub async fn generate_handoff(
     state: State<'_, AppState>,
     session_id: String,
     options: HandoffOptions,
 ) -> Result<HandoffPackage, String> {
     let db = Arc::clone(&state.db);
-    tauri::async_runtime::spawn_blocking(move || {
+    let use_llm = options.use_llm;
+    let target = options.target;
+    let custom_next = options.custom_next_step.clone();
+
+    let (detail, mut pkg) = tauri::async_runtime::spawn_blocking(move || {
         let session = {
             let guard = db.lock().map_err(|e| e.to_string())?;
             guard
@@ -139,10 +160,46 @@ pub async fn generate_handoff(
         let detail = adapter
             .load_detail(&session, DEFAULT_MAX_EVENTS)
             .map_err(|e| e.to_string())?;
-        Ok(generate_smart_handoff(&detail, &options))
+        let pkg = generate_smart_handoff(&detail, &options);
+        Ok::<_, String>((detail, pkg))
     })
     .await
-    .map_err(|e| format!("generate_handoff task failed: {e}"))?
+    .map_err(|e| format!("generate_handoff task failed: {e}"))??;
+
+    if use_llm {
+        let app_settings = AppSettings::load();
+        let (ai_md, model_label) = compress_with_llm(
+            &app_settings.llm,
+            &detail,
+            pkg.repo_snapshot.as_ref(),
+            target,
+            custom_next.as_deref(),
+        )
+        .await?;
+        pkg.estimated_tokens = (ai_md.chars().count() as f64 / 3.8).ceil() as usize;
+        pkg.markdown = ai_md;
+        pkg.compression_mode = format!("llm:{model_label}");
+    }
+
+    Ok(pkg)
+}
+
+#[tauri::command]
+pub async fn launch_handoff_target(
+    target: HandoffTarget,
+    workspace_path: Option<String>,
+    title: String,
+    markdown: String,
+) -> Result<LaunchResult, String> {
+    let settings = AppSettings::load();
+    launch_handoff(
+        target,
+        workspace_path.as_deref(),
+        &title,
+        &markdown,
+        &settings.launcher,
+    )
+    .await
 }
 
 #[tauri::command]

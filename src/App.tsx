@@ -10,6 +10,7 @@ import {
   MessageSquare,
   RefreshCw,
   Search,
+  Settings,
   Sparkles,
   Terminal,
   Wrench,
@@ -24,6 +25,7 @@ import {
   ToolDot,
 } from "./components/ToolBadge";
 import { HandoffModal } from "./components/HandoffModal";
+import { SettingsModal } from "./components/SettingsModal";
 import type {
   Event,
   SearchHit,
@@ -60,6 +62,7 @@ function App() {
     "conversation"
   );
   const [showHandoff, setShowHandoff] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [showToolOutputs, setShowToolOutputs] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -203,14 +206,23 @@ function App() {
               </div>
             </div>
           </div>
-          <button
-            onClick={handleSync}
-            disabled={syncing}
-            title="Re-scan local IDE sessions"
-            className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={() => setShowSettings(true)}
+              title="Settings (LLM & Launcher)"
+              className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+            <button
+              onClick={handleSync}
+              disabled={syncing}
+              title="Re-scan local IDE sessions"
+              className="rounded-lg border border-slate-800 bg-slate-900 p-1.5 text-slate-400 hover:border-slate-700 hover:text-white disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? "animate-spin" : ""}`} />
+            </button>
+          </div>
         </div>
 
         {/* Source Filters */}
@@ -554,7 +566,12 @@ function App() {
         <HandoffModal
           session={detail.session}
           onClose={() => setShowHandoff(false)}
+          onOpenSettings={() => setShowSettings(true)}
         />
+      )}
+
+      {showSettings && (
+        <SettingsModal onClose={() => setShowSettings(false)} />
       )}
     </div>
   );
