@@ -98,7 +98,7 @@ export function AntigravityIcon({
 }
 
 /**
- * CtxBaton geometric relay baton glyph (matches redesigned app icon).
+ * CtxBaton overlapping context cards + diagonal baton mark (matches Option 3 app icon).
  */
 export function CtxBatonMark({
   size = 18,
@@ -115,21 +115,30 @@ export function CtxBatonMark({
       className={className}
       {...props}
     >
-      <path
-        d="M5.5 18.5L10.2 13.8"
+      <rect
+        x="3.5"
+        y="3.5"
+        width="11"
+        height="11"
+        rx="2.6"
         stroke="currentColor"
-        strokeWidth="3.2"
-        strokeLinecap="round"
+        strokeWidth="1.9"
+        opacity="0.45"
+      />
+      <rect
+        x="9.5"
+        y="9.5"
+        width="11"
+        height="11"
+        rx="2.6"
+        fill="currentColor"
       />
       <path
-        d="M13.8 10.2L18.5 5.5"
-        stroke="var(--accent)"
-        strokeWidth="3.2"
+        d="M12.8 17.2L17.2 12.8"
+        stroke="var(--bg)"
+        strokeWidth="2.1"
         strokeLinecap="round"
       />
-      <circle cx="12" cy="12" r="1.45" fill="currentColor" />
-      <circle cx="6.2" cy="6.2" r="1.15" fill="currentColor" opacity="0.4" />
-      <circle cx="17.8" cy="17.8" r="1.15" fill="var(--accent)" opacity="0.7" />
     </svg>
   );
 }
