@@ -14,10 +14,31 @@ use std::time::Duration;
 use chrono::Local;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter};
 
 use crate::db::{classify_workspace_group, SCRATCHPAD_WORKSPACE_ID};
 use crate::handoff::settings::{CodexLaunchMode, LauncherSettings, TerminalPreference};
 use crate::handoff::{write_handoff_file, HandoffTarget};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct HandoffProgressEvent {
+    pub step: &'static str, // "preparing" | "seeding" | "opening" | "done" | "error"
+    pub target: HandoffTarget,
+    pub detail: String,
+}
+
+fn emit_progress(app: Option<&AppHandle>, step: &'static str, target: HandoffTarget, detail: impl Into<String>) {
+    if let Some(handle) = app {
+        let _ = handle.emit(
+            "ctxbaton://handoff-progress",
+            HandoffProgressEvent {
+                step,
+                target,
+                detail: detail.into(),
+            },
+        );
+    }
+}
 
 const BUNDLED_CODEX_CANDIDATES: &[&str] = &[
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
@@ -120,12 +141,19 @@ fn sanitize_slug(title: &str) -> String {
 }
 
 pub async fn launch_handoff(
+    app: Option<&AppHandle>,
     target: HandoffTarget,
     workspace_path: Option<&str>,
     title: &str,
     markdown: &str,
     settings: &LauncherSettings,
 ) -> Result<LaunchResult, String> {
+    emit_progress(
+        app,
+        "preparing",
+        target,
+        "Writing .ctxbaton/handoff.md & resolving target workspace…",
+    );
     let resolved_cwd = resolve_target_cwd(target, workspace_path, title);
     let handoff_file = match resolved_cwd.as_deref() {
         Some(ws) => Some(write_handoff_file(ws, markdown)?),
@@ -134,13 +162,16 @@ pub async fn launch_handoff(
 
     match target {
         HandoffTarget::ClaudeCode => {
+            emit_progress(app, "seeding", target, "Preparing Claude Code CLI command…");
             let prompt = if handoff_file.is_some() {
                 "Please read .ctxbaton/handoff.md first and continue from Section 5 (Next Steps)."
             } else {
                 "Continue the task from the handoff brief."
             };
             let shell_cmd = build_cli_shell_command(resolved_cwd.as_deref(), "claude", &[prompt]);
+            emit_progress(app, "opening", target, "Opening macOS terminal for Claude Code…");
             open_in_macos_terminal(&shell_cmd, settings.terminal)?;
+            emit_progress(app, "done", target, "Claude Code launched with handoff context.");
             Ok(LaunchResult {
                 launched: true,
                 method: "terminal_cli".to_string(),
@@ -165,6 +196,13 @@ pub async fn launch_handoff(
                 let ws_owned = resolved_cwd.clone();
                 let bin_clone = codex_bin.clone();
 
+                emit_progress(
+                    app,
+                    "seeding",
+                    target,
+                    "Injecting handoff context into Codex & creating session…",
+                );
+
                 // Create a REAL persisted Codex thread via `codex exec --json` and open it directly in Codex Desktop via `codex://threads/<id>`!
                 let seed_res = tauri::async_runtime::spawn_blocking(move || {
                     seed_codex_desktop_thread(&bin_clone, ws_owned.as_deref(), &seed_prompt)
@@ -174,32 +212,47 @@ pub async fn launch_handoff(
 
                 match seed_res {
                     Ok(thread_id) => {
+                        emit_progress(
+                            app,
+                            "opening",
+                            target,
+                            format!("Opening Codex thread {thread_id}…"),
+                        );
                         let deep_link = format!("codex://threads/{thread_id}");
                         let _ = Command::new("open").arg(&deep_link).status();
+                        let msg = format!(
+                            "已在 Codex 桌面端自动创建并打开带完整上下文的新会话（{thread_id}）！"
+                        );
+                        emit_progress(app, "done", target, msg.clone());
                         return Ok(LaunchResult {
                             launched: true,
                             method: "codex_desktop_thread".to_string(),
-                            message: format!(
-                                "已在 Codex 桌面端自动创建并打开带完整上下文的新会话（{thread_id}）！"
-                            ),
+                            message: msg,
                             handoff_file,
                             conversation_id: Some(thread_id),
                         });
                     }
                     Err(seed_err) => {
-                        // Graceful fallback: open workspace in Codex Desktop App with clipboard populated
+                        emit_progress(
+                            app,
+                            "opening",
+                            target,
+                            "Opening Codex Desktop App with clipboard fallback…",
+                        );
                         let mut cmd = Command::new(&codex_bin);
                         cmd.arg("app");
                         if let Some(ws) = resolved_cwd.as_deref() {
                             cmd.arg(ws);
                         }
                         let _ = cmd.status();
+                        let msg = format!(
+                            "自动建会话失败（{seed_err}），已为你打开 Codex 桌面端并复制交接包到剪贴板，按 Cmd+V 粘贴即可。"
+                        );
+                        emit_progress(app, "done", target, msg.clone());
                         return Ok(LaunchResult {
                             launched: true,
                             method: "codex_desktop_fallback".to_string(),
-                            message: format!(
-                                "自动建会话失败（{seed_err}），已为你打开 Codex 桌面端并复制交接包到剪贴板，按 Cmd+V 粘贴即可。"
-                            ),
+                            message: msg,
                             handoff_file,
                             conversation_id: None,
                         });
@@ -207,13 +260,16 @@ pub async fn launch_handoff(
                 }
             }
 
+            emit_progress(app, "seeding", target, "Preparing Codex CLI command…");
             let prompt = if handoff_file.is_some() {
                 "Please read .ctxbaton/handoff.md first and continue from Section 5 (Next Steps)."
             } else {
                 "Continue the task from the handoff brief."
             };
             let shell_cmd = build_cli_shell_command(resolved_cwd.as_deref(), &codex_bin, &[prompt]);
+            emit_progress(app, "opening", target, "Opening macOS terminal for Codex CLI…");
             open_in_macos_terminal(&shell_cmd, settings.terminal)?;
+            emit_progress(app, "done", target, "OpenAI Codex CLI launched.");
             Ok(LaunchResult {
                 launched: true,
                 method: "terminal_cli".to_string(),
@@ -224,7 +280,7 @@ pub async fn launch_handoff(
             })
         }
         HandoffTarget::Antigravity => {
-            // Try official local ConversationService HTTP+JSON API first
+            emit_progress(app, "seeding", target, "Connecting to Antigravity local API…");
             let ls_addr = if !settings.antigravity_ls_address.trim().is_empty() {
                 Some(settings.antigravity_ls_address.trim().to_string())
             } else {
@@ -239,26 +295,32 @@ pub async fn launch_handoff(
             if let (Some(addr), Some(token)) = (ls_addr, csrf) {
                 match create_antigravity_conversation(&addr, &token, title, markdown).await {
                     Ok(conv_id) => {
+                        emit_progress(app, "opening", target, "Focusing Antigravity…");
+                        let _ = open_antigravity_app(workspace_path);
+                        let msg = format!(
+                            "Created Antigravity conversation ({conv_id}) with handoff context."
+                        );
+                        emit_progress(app, "done", target, msg.clone());
                         return Ok(LaunchResult {
                             launched: true,
                             method: "antigravity_api".to_string(),
-                            message: format!(
-                                "Created Antigravity conversation ({conv_id}) with handoff context."
-                            ),
+                            message: msg,
                             handoff_file,
                             conversation_id: Some(conv_id),
                         });
                     }
                     Err(api_err) => {
-                        // Fall through to app open + clipboard with informative message
+                        emit_progress(app, "opening", target, "Focusing Antigravity (clipboard fallback)…");
                         let _ = copy_to_macos_clipboard(markdown);
                         let _ = open_antigravity_app(workspace_path);
+                        let msg = format!(
+                            "API unavailable ({api_err}). Copied brief to clipboard, saved .ctxbaton/handoff.md, and focused Antigravity."
+                        );
+                        emit_progress(app, "done", target, msg.clone());
                         return Ok(LaunchResult {
                             launched: true,
                             method: "antigravity_fallback".to_string(),
-                            message: format!(
-                                "API unavailable ({api_err}). Copied brief to clipboard, saved .ctxbaton/handoff.md, and focused Antigravity."
-                            ),
+                            message: msg,
                             handoff_file,
                             conversation_id: None,
                         });
@@ -266,18 +328,22 @@ pub async fn launch_handoff(
                 }
             }
 
+            emit_progress(app, "opening", target, "Focusing Antigravity…");
             let _ = copy_to_macos_clipboard(markdown);
             let _ = open_antigravity_app(workspace_path);
+            let msg = "Saved .ctxbaton/handoff.md, copied brief to clipboard, and focused Antigravity (paste with Cmd+V, or configure Antigravity LS Address in Settings for direct API creation).".to_string();
+            emit_progress(app, "done", target, msg.clone());
             Ok(LaunchResult {
                 launched: true,
                 method: "antigravity_clipboard".to_string(),
-                message: "Saved .ctxbaton/handoff.md, copied brief to clipboard, and focused Antigravity (paste with Cmd+V, or configure Antigravity LS Address in Settings for direct API creation).".to_string(),
+                message: msg,
                 handoff_file,
                 conversation_id: None,
             })
         }
         HandoffTarget::Generic => {
             let _ = copy_to_macos_clipboard(markdown);
+            emit_progress(app, "done", target, "Copied handoff brief to clipboard.");
             Ok(LaunchResult {
                 launched: true,
                 method: "clipboard".to_string(),

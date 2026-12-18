@@ -1,12 +1,16 @@
 import { useEffect, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowRight,
   Check,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
   FileDown,
+  Loader2,
   RefreshCw,
   Rocket,
   Search,
@@ -68,13 +72,48 @@ export function RelayFlowView({
   const [copiedMd, setCopiedMd] = useState(false);
   const [savedPath, setSavedPath] = useState<string | null>(null);
 
-  // Step 3 launch & advanced raw transfer state
+  // Step 3 launch & progress dialog state
   const [launchingTarget, setLaunchingTarget] = useState<HandoffTarget | null>(null);
   const [launchResult, setLaunchResult] = useState<LaunchResult | null>(null);
+  const [progressModal, setProgressModal] = useState<{
+    sourceTool: SourceTool;
+    targetTool: SourceTool;
+    targetName: string;
+    step: "preparing" | "seeding" | "opening" | "done" | "error";
+    detail: string;
+  } | null>(null);
   const [showRaw, setShowRaw] = useState(false);
   const [rawLoading, setRawLoading] = useState<RawTarget | null>(null);
   const [rawResult, setRawResult] = useState<RawTransferResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  // Subscribe to real-time backend handoff progress events
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    listen<{
+      step: "preparing" | "seeding" | "opening" | "done" | "error";
+      target: HandoffTarget;
+      detail: string;
+    }>("ctxbaton://handoff-progress", (event) => {
+      setProgressModal((cur) =>
+        cur
+          ? {
+              ...cur,
+              step: event.payload.step,
+              detail: event.payload.detail,
+            }
+          : cur
+      );
+    })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      unlisten?.();
+    };
+  }, []);
 
   // Debounced search inside Step 1
   useEffect(() => {
@@ -178,11 +217,22 @@ export function RelayFlowView({
     }
   };
 
-  const handleSendTo = async (target: HandoffTarget) => {
+  const handleSendTo = async (
+    target: HandoffTarget,
+    targetTool: SourceTool,
+    targetName: string
+  ) => {
     if (!activeSession || !editableMarkdown.trim()) return;
     setLaunchingTarget(target);
     setError(null);
     setLaunchResult(null);
+    setProgressModal({
+      sourceTool: activeSession.source_tool,
+      targetTool,
+      targetName,
+      step: "preparing",
+      detail: t("progressStepPrepare"),
+    });
     try {
       const res = await api.launchHandoffTarget({
         target,
@@ -191,8 +241,15 @@ export function RelayFlowView({
         markdown: editableMarkdown,
       });
       setLaunchResult(res);
+      setProgressModal((cur) =>
+        cur ? { ...cur, step: "done", detail: res.message } : cur
+      );
     } catch (e) {
-      setError(String(e));
+      const msg = String(e);
+      setError(msg);
+      setProgressModal((cur) =>
+        cur ? { ...cur, step: "error", detail: msg } : cur
+      );
     } finally {
       setLaunchingTarget(null);
     }
@@ -200,20 +257,43 @@ export function RelayFlowView({
 
   const handleRawResume = async (target: RawTarget) => {
     if (!activeSession) return;
+    const targetName = target === "claude_code" ? "Claude Code" : "OpenAI Codex";
     setRawLoading(target);
     setError(null);
     setRawResult(null);
+    setProgressModal({
+      sourceTool: activeSession.source_tool,
+      targetTool: target,
+      targetName,
+      step: "seeding",
+      detail: t("translating"),
+    });
     try {
       const res = await api.rawNativeTransfer(activeSession.id, target, true);
       setRawResult(res);
+      setProgressModal((cur) =>
+        cur
+          ? {
+              ...cur,
+              step: "done",
+              detail: `${t("nativeExported", { n: res.transferred_messages })}${
+                res.launched ? t("nativeLaunched") : ""
+              }`,
+            }
+          : cur
+      );
     } catch (e) {
-      setError(String(e));
+      const msg = String(e);
+      setError(msg);
+      setProgressModal((cur) =>
+        cur ? { ...cur, step: "error", detail: msg } : cur
+      );
     } finally {
       setRawLoading(null);
     }
   };
 
-  const targets: {
+  const allTargets: {
     id: HandoffTarget;
     tool: SourceTool;
     name: string;
@@ -238,6 +318,15 @@ export function RelayFlowView({
       desc: t("agyLaunchDesc"),
     },
   ];
+
+  // Exclude the source IDE itself from handoff targets
+  const targets = activeSession
+    ? allTargets.filter((item) => item.tool !== activeSession.source_tool)
+    : allTargets;
+
+  const rawTargets: RawTarget[] = (["claude_code", "codex"] as RawTarget[]).filter(
+    (rt) => !activeSession || rt !== activeSession.source_tool
+  );
 
   return (
     <div className="flex flex-1 overflow-hidden divide-x divide-[var(--separator)]">
@@ -362,20 +451,20 @@ export function RelayFlowView({
       </section>
 
       {/* Step 2: Review & Refine Context */}
-      <section className="flex flex-1 flex-col overflow-hidden bg-[var(--bg)] select-text">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--separator)] px-5 py-3.5">
-          <div>
+      <section className="flex flex-1 min-w-0 flex-col overflow-hidden bg-[var(--bg)] select-text">
+        <div className="flex items-center justify-between gap-3 border-b border-[var(--separator)] px-5 py-3.5">
+          <div className="min-w-0 flex-1">
             <h2 className="text-[12.5px] font-semibold text-[var(--label)]">
               {t("step2Title")}
             </h2>
             {activeSession && (
-              <p className="text-[11.5px] text-[var(--label-2)] truncate max-w-md mt-0.5">
+              <p className="text-[11.5px] text-[var(--label-2)] truncate mt-0.5">
                 {activeSession.title}
               </p>
             )}
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-1.5">
             <button
               onClick={() => generateDraft(false)}
               disabled={!activeSession || generating || aiCompressing}
@@ -531,7 +620,7 @@ export function RelayFlowView({
                 <button
                   key={item.id}
                   disabled={!activeSession || launchingTarget !== null}
-                  onClick={() => handleSendTo(item.id)}
+                  onClick={() => handleSendTo(item.id, item.tool, item.name)}
                   className="group w-full rounded-[12px] border border-[var(--separator)] bg-[var(--bg)] p-3.5 text-left transition hover:border-[var(--accent)] hover:shadow-xs disabled:opacity-45"
                 >
                   <div className="flex items-center justify-between">
@@ -583,24 +672,21 @@ export function RelayFlowView({
                 </div>
               )}
 
-              <button
-                onClick={() => handleRawResume("claude_code")}
-                disabled={rawLoading !== null}
-                className="flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--label)] hover:border-[var(--accent)] disabled:opacity-45"
-              >
-                <Rocket className="h-3 w-3" />
-                {rawLoading === "claude_code"
-                  ? t("translating")
-                  : "claude --resume"}
-              </button>
-              <button
-                onClick={() => handleRawResume("codex")}
-                disabled={rawLoading !== null}
-                className="flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--label)] hover:border-[var(--accent)] disabled:opacity-45"
-              >
-                <Rocket className="h-3 w-3" />
-                {rawLoading === "codex" ? t("translating") : "codex resume"}
-              </button>
+              {rawTargets.map((rt) => (
+                <button
+                  key={rt}
+                  onClick={() => handleRawResume(rt)}
+                  disabled={rawLoading !== null}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-2.5 py-1.5 text-[11.5px] font-medium text-[var(--label)] hover:border-[var(--accent)] disabled:opacity-45"
+                >
+                  <Rocket className="h-3 w-3" />
+                  {rawLoading === rt
+                    ? t("translating")
+                    : rt === "claude_code"
+                      ? "claude --resume"
+                      : "codex resume"}
+                </button>
+              ))}
 
               {rawResult && (
                 <div className="rounded-[8px] border border-[var(--green)]/30 bg-[var(--green)]/10 p-2 text-[11px] text-[var(--green)] select-text">
@@ -612,6 +698,137 @@ export function RelayFlowView({
           )}
         </div>
       </section>
+
+      {/* Live Handoff Progress Modal */}
+      {progressModal && (
+        <HandoffProgressDialog
+          state={progressModal}
+          onClose={() => setProgressModal(null)}
+        />
+      )}
+    </div>
+  );
+}
+
+function HandoffProgressDialog({
+  state,
+  onClose,
+}: {
+  state: {
+    sourceTool: SourceTool;
+    targetTool: SourceTool;
+    targetName: string;
+    step: "preparing" | "seeding" | "opening" | "done" | "error";
+    detail: string;
+  };
+  onClose: () => void;
+}) {
+  const { t } = useI18n();
+  const order = ["preparing", "seeding", "opening", "done"];
+  const curIndex =
+    state.step === "error" ? -1 : order.indexOf(state.step);
+
+  const steps: { key: "preparing" | "seeding" | "opening"; label: string }[] = [
+    { key: "preparing", label: t("progressStepPrepare") },
+    { key: "seeding", label: t("progressStepSeed") },
+    { key: "opening", label: t("progressStepOpen") },
+  ];
+
+  const isFinished = state.step === "done" || state.step === "error";
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-sm p-4">
+      <div className="w-full max-w-[390px] rounded-[16px] border border-[var(--separator-strong)] bg-[var(--bg)] shadow-2xl overflow-hidden">
+        {/* Top transfer pair */}
+        <div className="flex flex-col items-center gap-2.5 border-b border-[var(--separator)] bg-[var(--bg-2)]/70 px-6 py-5">
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 items-center justify-center rounded-[11px] border border-[var(--separator)] bg-[var(--bg)]">
+              <IdeBrandIcon tool={state.sourceTool} size={20} />
+            </div>
+            <ArrowRight
+              className={`h-4 w-4 ${
+                isFinished
+                  ? state.step === "done"
+                    ? "text-[var(--green)]"
+                    : "text-[var(--red)]"
+                  : "text-[var(--accent)] animate-pulse"
+              }`}
+            />
+            <div className="flex h-10 w-10 items-center justify-center rounded-[11px] border border-[var(--separator)] bg-[var(--bg)]">
+              <IdeBrandIcon tool={state.targetTool} size={20} />
+            </div>
+          </div>
+
+          <div className="text-[14px] font-semibold text-[var(--label)]">
+            {state.step === "done"
+              ? t("progressDoneTitle")
+              : state.step === "error"
+                ? t("progressErrorTitle")
+                : `${t("progressTitle")} · ${state.targetName}`}
+          </div>
+        </div>
+
+        {/* Step checklist */}
+        <div className="px-5 py-4 space-y-2.5">
+          {steps.map((s, idx) => {
+            const done = state.step === "done" || curIndex > idx;
+            const active = state.step !== "error" && curIndex === idx;
+            return (
+              <div
+                key={s.key}
+                className="flex items-center gap-2.5 text-[12.5px]"
+              >
+                {done ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-[var(--green)]" />
+                ) : active ? (
+                  <Loader2 className="h-4 w-4 shrink-0 text-[var(--accent)] animate-spin" />
+                ) : (
+                  <span className="h-4 w-4 shrink-0 rounded-full border border-[var(--separator-strong)]" />
+                )}
+                <span
+                  className={
+                    done || active
+                      ? "text-[var(--label)] font-medium"
+                      : "text-[var(--label-3)]"
+                  }
+                >
+                  {s.label}
+                </span>
+              </div>
+            );
+          })}
+
+          <div
+            className={`mt-3 rounded-[9px] border px-3 py-2 text-[11.5px] leading-relaxed select-text ${
+              state.step === "error"
+                ? "border-[var(--red)]/30 bg-[var(--red)]/10 text-[var(--red)]"
+                : state.step === "done"
+                  ? "border-[var(--green)]/30 bg-[var(--green)]/10 text-[var(--green)]"
+                  : "border-[var(--separator)] bg-[var(--bg-2)] text-[var(--label-2)]"
+            }`}
+          >
+            {state.step === "error" && (
+              <AlertCircle className="inline h-3.5 w-3.5 mr-1 -mt-0.5" />
+            )}
+            {state.detail}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex justify-end border-t border-[var(--separator)] bg-[var(--bg-2)]/50 px-5 py-3">
+          <button
+            onClick={onClose}
+            disabled={!isFinished}
+            className={`rounded-[8px] px-4 py-1.5 text-[12px] font-medium transition ${
+              isFinished
+                ? "bg-[var(--accent-fill)] text-white hover:opacity-90"
+                : "border border-[var(--separator)] bg-[var(--bg)] text-[var(--label-3)] cursor-not-allowed"
+            }`}
+          >
+            {state.step === "done" ? t("doneBtn") : t("closeBtn")}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }

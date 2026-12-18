@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::adapters::{adapter_for, sync_all_adapters_lockfree, DEFAULT_MAX_EVENTS};
 use crate::config_sync::{
@@ -191,6 +191,7 @@ pub async fn generate_handoff(
 
 #[tauri::command]
 pub async fn launch_handoff_target(
+    app: AppHandle,
     target: HandoffTarget,
     workspace_path: Option<String>,
     title: String,
@@ -198,6 +199,7 @@ pub async fn launch_handoff_target(
 ) -> Result<LaunchResult, String> {
     let settings = AppSettings::load();
     launch_handoff(
+        Some(&app),
         target,
         workspace_path.as_deref(),
         &title,
