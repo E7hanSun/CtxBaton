@@ -364,7 +364,13 @@ fn build_launch_command(
         HandoffTarget::ClaudeCode => Some(format!("{cd_prefix}claude \"{prompt_ref}\"")),
         HandoffTarget::Codex => Some(format!("{cd_prefix}codex \"{prompt_ref}\"")),
         HandoffTarget::Antigravity => {
-            Some(format!("# Open workspace in Antigravity and reference `.ctxbaton/handoff.md`\n{cd_prefix}cat .ctxbaton/handoff.md | pbcopy"))
+            #[cfg(target_os = "windows")]
+            let copy_cmd = "Get-Content .ctxbaton/handoff.md -Raw | Set-Clipboard";
+            #[cfg(not(target_os = "windows"))]
+            let copy_cmd = "cat .ctxbaton/handoff.md | pbcopy";
+            Some(format!(
+                "# Open workspace in Antigravity and reference `.ctxbaton/handoff.md`\n{cd_prefix}{copy_cmd}"
+            ))
         }
         HandoffTarget::Generic => None,
     }

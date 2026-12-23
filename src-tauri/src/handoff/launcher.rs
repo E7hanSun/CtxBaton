@@ -42,33 +42,84 @@ fn emit_progress(app: Option<&AppHandle>, step: &'static str, target: HandoffTar
     }
 }
 
+#[cfg(target_os = "macos")]
 const BUNDLED_CODEX_CANDIDATES: &[&str] = &[
     "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
     "/Applications/Codex.app/Contents/Resources/codex",
     "/Applications/Codex.app/Contents/MacOS/codex",
 ];
 
-/// Prefer the intact bundled Codex binary inside ChatGPT.app / Codex.app over a potentially
-/// broken global npm shim.
+/// Prefer an intact absolute Codex binary over a potentially broken PATH shim.
 pub fn resolve_codex_binary() -> String {
-    for candidate in BUNDLED_CODEX_CANDIDATES {
-        if Path::new(candidate).is_file() {
-            return (*candidate).to_string();
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in BUNDLED_CODEX_CANDIDATES {
+            if Path::new(candidate).is_file() {
+                return (*candidate).to_string();
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut candidates: Vec<PathBuf> = Vec::new();
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            candidates.push(PathBuf::from(&appdata).join("npm").join("codex.cmd"));
+            candidates.push(PathBuf::from(&appdata).join("npm").join("codex.exe"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(PathBuf::from(&local).join("Programs").join("Codex").join("codex.exe"));
+            candidates.push(
+                PathBuf::from(&local)
+                    .join("Programs")
+                    .join("OpenAI Codex")
+                    .join("resources")
+                    .join("codex.exe"),
+            );
+        }
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local").join("bin").join("codex.exe"));
+        }
+        for p in candidates {
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
         }
     }
     "codex".to_string()
 }
 
-/// Resolve `claude` binary across Homebrew / user-local locations so packaged `.app`
-/// bundles work even when macOS GUI apps do not inherit shell PATH.
+/// Resolve `claude` binary across common install locations so packaged apps work
+/// even when GUI apps do not inherit shell PATH.
 pub fn resolve_claude_binary() -> String {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".local").join("bin").join("claude"));
-        candidates.push(home.join(".claude").join("local").join("claude"));
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local").join("bin").join("claude.exe"));
+            candidates.push(home.join(".claude").join("local").join("claude.exe"));
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            candidates.push(PathBuf::from(&appdata).join("npm").join("claude.cmd"));
+            candidates.push(PathBuf::from(&appdata).join("npm").join("claude.exe"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                PathBuf::from(&local)
+                    .join("Programs")
+                    .join("claude-code")
+                    .join("claude.exe"),
+            );
+        }
     }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/claude"));
-    candidates.push(PathBuf::from("/usr/local/bin/claude"));
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local").join("bin").join("claude"));
+            candidates.push(home.join(".claude").join("local").join("claude"));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin/claude"));
+        candidates.push(PathBuf::from("/usr/local/bin/claude"));
+    }
 
     for p in candidates {
         if p.is_file() {
@@ -81,11 +132,31 @@ pub fn resolve_claude_binary() -> String {
 /// Resolve official `agy` (Antigravity CLI) binary if installed.
 pub fn resolve_agy_binary() -> Option<String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(home) = dirs::home_dir() {
-        candidates.push(home.join(".local").join("bin").join("agy"));
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local").join("bin").join("agy.exe"));
+        }
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            candidates.push(
+                PathBuf::from(&local)
+                    .join("Programs")
+                    .join("Antigravity")
+                    .join("agy.exe"),
+            );
+        }
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            candidates.push(PathBuf::from(&appdata).join("npm").join("agy.cmd"));
+        }
     }
-    candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
-    candidates.push(PathBuf::from("/usr/local/bin/agy"));
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Some(home) = dirs::home_dir() {
+            candidates.push(home.join(".local").join("bin").join("agy"));
+        }
+        candidates.push(PathBuf::from("/opt/homebrew/bin/agy"));
+        candidates.push(PathBuf::from("/usr/local/bin/agy"));
+    }
 
     for p in candidates {
         if p.is_file() {
@@ -96,12 +167,44 @@ pub fn resolve_agy_binary() -> Option<String> {
 }
 
 pub fn has_codex_desktop_app() -> bool {
-    Path::new("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex").is_file()
-        || Path::new("/Applications/Codex.app").is_dir()
+    #[cfg(target_os = "macos")]
+    {
+        Path::new("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex").is_file()
+            || Path::new("/Applications/Codex.app").is_dir()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let base = PathBuf::from(local).join("Programs");
+            return base.join("Codex").join("Codex.exe").is_file()
+                || base.join("OpenAI Codex").join("Codex.exe").is_file();
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
 }
 
 pub fn has_claude_desktop_app() -> bool {
-    Path::new("/Applications/Claude.app").is_dir()
+    #[cfg(target_os = "macos")]
+    {
+        Path::new("/Applications/Claude.app").is_dir()
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let root = PathBuf::from(local);
+            return root.join("AnthropicClaude").join("Claude.exe").is_file()
+                || root.join("Programs").join("Claude").join("Claude.exe").is_file();
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,7 +307,7 @@ pub async fn launch_handoff(
 
     match target {
         HandoffTarget::ClaudeCode => {
-            let _ = copy_to_macos_clipboard(markdown);
+            let _ = copy_to_clipboard(markdown);
             let use_desktop = match settings.claude_launch_mode {
                 ClaudeLaunchMode::DesktopApp => true,
                 ClaudeLaunchMode::TerminalCli => false,
@@ -220,10 +323,10 @@ pub async fn launch_handoff(
                 );
                 open_claude_desktop_app()?;
                 let msg = if handoff_file.is_some() {
-                    "已唤起 Claude 桌面端（Code 标签页），写入 .ctxbaton/handoff.md 并复制交接包（直接 Cmd+V 粘贴即可）。"
+                    "已唤起 Claude 桌面端（Code 标签页），写入 .ctxbaton/handoff.md 并复制交接包（直接粘贴即可）。"
                         .to_string()
                 } else {
-                    "已唤起 Claude 桌面端（Code 标签页）并复制交接包到剪贴板（直接 Cmd+V 粘贴即可）。"
+                    "已唤起 Claude 桌面端（Code 标签页）并复制交接包到剪贴板（直接粘贴即可）。"
                         .to_string()
                 };
                 emit_progress(app, "done", target, msg.clone());
@@ -243,10 +346,8 @@ pub async fn launch_handoff(
             } else {
                 "请继续此交接任务（交接包已复制到剪贴板）。"
             };
-            let shell_cmd =
-                build_cli_shell_command(resolved_cwd.as_deref(), &claude_bin, &[prompt]);
-            emit_progress(app, "opening", target, "Opening macOS terminal for Claude Code…");
-            open_in_macos_terminal(&shell_cmd, settings.terminal)?;
+            emit_progress(app, "opening", target, "Opening terminal for Claude Code…");
+            open_in_terminal(resolved_cwd.as_deref(), &claude_bin, &[prompt], settings.terminal)?;
             let msg = "已在终端自动启动 Claude Code 并载入 .ctxbaton/handoff.md 交接上下文。".to_string();
             emit_progress(app, "done", target, msg.clone());
             Ok(LaunchResult {
@@ -266,7 +367,7 @@ pub async fn launch_handoff(
             };
 
             if use_desktop {
-                let _ = copy_to_macos_clipboard(markdown);
+                let _ = copy_to_clipboard(markdown);
                 let seed_prompt = format!(
                     "以下是通过 CtxBaton 交接过来的上下文。请完整记住下面的背景、已完成工作与卡点，并用 2-3 句话简短确认你已接手且准备就绪（暂不要修改文件或执行命令，等待我的下一步指示）：\n\n{markdown}"
                 );
@@ -296,7 +397,7 @@ pub async fn launch_handoff(
                             format!("Opening Codex thread {thread_id}…"),
                         );
                         let deep_link = format!("codex://threads/{thread_id}");
-                        let _ = Command::new("open").arg(&deep_link).status();
+                        let _ = open_url_or_path(&deep_link);
                         let msg = format!(
                             "已在 Codex 桌面端自动创建并打开带完整上下文的新会话（{thread_id}）！"
                         );
@@ -321,9 +422,10 @@ pub async fn launch_handoff(
                         if let Some(ws) = resolved_cwd.as_deref() {
                             cmd.arg(ws);
                         }
+                        hide_windows_console(&mut cmd);
                         let _ = cmd.status();
                         let msg = format!(
-                            "自动建会话失败（{seed_err}），已为你打开 Codex 桌面端并复制交接包到剪贴板，按 Cmd+V 粘贴即可。"
+                            "自动建会话失败（{seed_err}），已为你打开 Codex 桌面端并复制交接包到剪贴板，直接粘贴即可。"
                         );
                         emit_progress(app, "done", target, msg.clone());
                         return Ok(LaunchResult {
@@ -343,9 +445,8 @@ pub async fn launch_handoff(
             } else {
                 "Continue the task from the handoff brief."
             };
-            let shell_cmd = build_cli_shell_command(resolved_cwd.as_deref(), &codex_bin, &[prompt]);
-            emit_progress(app, "opening", target, "Opening macOS terminal for Codex CLI…");
-            open_in_macos_terminal(&shell_cmd, settings.terminal)?;
+            emit_progress(app, "opening", target, "Opening terminal for Codex CLI…");
+            open_in_terminal(resolved_cwd.as_deref(), &codex_bin, &[prompt], settings.terminal)?;
             emit_progress(app, "done", target, "OpenAI Codex CLI launched.");
             Ok(LaunchResult {
                 launched: true,
@@ -357,7 +458,7 @@ pub async fn launch_handoff(
             })
         }
         HandoffTarget::Antigravity => {
-            let _ = copy_to_macos_clipboard(markdown);
+            let _ = copy_to_clipboard(markdown);
             let real_ws = resolved_cwd.as_deref();
 
             // Optional CLI mode when explicitly chosen in Settings
@@ -383,14 +484,13 @@ pub async fn launch_handoff(
                 args.push("-i");
                 args.push(prompt);
 
-                let shell_cmd = build_cli_shell_command(real_ws, &agy_bin, &args);
                 emit_progress(
                     app,
                     "opening",
                     target,
                     "Opening terminal with official `agy` CLI…",
                 );
-                if open_in_macos_terminal(&shell_cmd, settings.terminal).is_ok() {
+                if open_in_terminal(real_ws, &agy_bin, &args, settings.terminal).is_ok() {
                     let msg = "已通过官方 `agy` CLI 在终端启动带上下文的 Antigravity 会话。"
                         .to_string();
                     emit_progress(app, "done", target, msg.clone());
@@ -451,10 +551,10 @@ pub async fn launch_handoff(
             emit_progress(app, "opening", target, "Focusing Antigravity Desktop…");
             open_antigravity_app(real_ws)?;
             let msg = if handoff_file.is_some() {
-                "已唤起 Antigravity 桌面端，写入 .ctxbaton/handoff.md 并复制交接包（直接 Cmd+V 粘贴即可）。"
+                "已唤起 Antigravity 桌面端，写入 .ctxbaton/handoff.md 并复制交接包（直接粘贴即可）。"
                     .to_string()
             } else {
-                "已唤起 Antigravity 桌面端并复制交接包到剪贴板（直接 Cmd+V 粘贴即可）。"
+                "已唤起 Antigravity 桌面端并复制交接包到剪贴板（直接粘贴即可）。"
                     .to_string()
             };
             emit_progress(app, "done", target, msg.clone());
@@ -467,7 +567,7 @@ pub async fn launch_handoff(
             })
         }
         HandoffTarget::Generic => {
-            let _ = copy_to_macos_clipboard(markdown);
+            let _ = copy_to_clipboard(markdown);
             emit_progress(app, "done", target, "Copied handoff brief to clipboard.");
             Ok(LaunchResult {
                 launched: true,
@@ -486,8 +586,7 @@ pub fn launch_raw_resume_in_terminal(
     workspace_path: Option<&str>,
     terminal: TerminalPreference,
 ) -> Result<(), String> {
-    let cmd = build_cli_shell_command(workspace_path, cli_binary, resume_args);
-    open_in_macos_terminal(&cmd, terminal)
+    open_in_terminal(workspace_path, cli_binary, resume_args, terminal)
 }
 
 async fn create_antigravity_conversation(
@@ -534,7 +633,8 @@ async fn create_antigravity_conversation(
     Ok(id)
 }
 
-fn build_cli_shell_command(workspace_path: Option<&str>, bin: &str, args: &[&str]) -> String {
+#[allow(dead_code)]
+fn build_posix_cli_command(workspace_path: Option<&str>, bin: &str, args: &[&str]) -> String {
     let mut parts = Vec::new();
     if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
         parts.push(format!("cd {}", shell_quote(ws)));
@@ -552,26 +652,70 @@ fn build_cli_shell_command(workspace_path: Option<&str>, bin: &str, args: &[&str
     parts.join(" && ")
 }
 
+#[allow(dead_code)]
 fn shell_quote(s: &str) -> String {
     let escaped = s.replace('\'', "'\\''");
     format!("'{escaped}'")
 }
 
+#[allow(dead_code)]
+fn build_windows_ps_command(workspace_path: Option<&str>, bin: &str, args: &[&str]) -> String {
+    let mut parts = Vec::new();
+    if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
+        parts.push(format!("Set-Location -LiteralPath {}", ps_quote(ws)));
+    }
+    let mut invoke = format!("& {}", ps_quote(bin));
+    for arg in args {
+        invoke.push(' ');
+        invoke.push_str(&ps_quote(arg));
+    }
+    parts.push(invoke);
+    parts.join("; ")
+}
+
+#[allow(dead_code)]
+fn ps_quote(s: &str) -> String {
+    let escaped = s.replace('\'', "''");
+    format!("'{escaped}'")
+}
+
+fn hide_windows_console(cmd: &mut Command) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = cmd;
+    }
+}
+
+#[cfg(target_os = "macos")]
 fn applescript_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn open_in_macos_terminal(shell_cmd: &str, pref: TerminalPreference) -> Result<(), String> {
-    let use_iterm = match pref {
-        TerminalPreference::Iterm => true,
-        TerminalPreference::Terminal => false,
-        TerminalPreference::Auto => Path::new("/Applications/iTerm.app").exists(),
-    };
+fn open_in_terminal(
+    workspace_path: Option<&str>,
+    bin: &str,
+    args: &[&str],
+    pref: TerminalPreference,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let shell_cmd = build_posix_cli_command(workspace_path, bin, args);
+        let use_iterm = match pref {
+            TerminalPreference::Iterm => true,
+            TerminalPreference::Terminal => false,
+            TerminalPreference::Auto => Path::new("/Applications/iTerm.app").exists(),
+        };
 
-    let escaped = applescript_escape(shell_cmd);
-    let script = if use_iterm {
-        format!(
-            r#"tell application "iTerm"
+        let escaped = applescript_escape(&shell_cmd);
+        let script = if use_iterm {
+            format!(
+                r#"tell application "iTerm"
                 activate
                 try
                     tell current window
@@ -583,68 +727,247 @@ fn open_in_macos_terminal(shell_cmd: &str, pref: TerminalPreference) -> Result<(
                     tell current session of current window to write text "{escaped}"
                 end try
             end tell"#
-        )
-    } else {
-        format!(
-            r#"tell application "Terminal"
+            )
+        } else {
+            format!(
+                r#"tell application "Terminal"
                 activate
                 do script "{escaped}"
             end tell"#
-        )
-    };
+            )
+        };
 
-    let output = Command::new("osascript")
-        .arg("-e")
-        .arg(&script)
-        .output()
-        .map_err(|e| format!("failed to run osascript: {e}"))?;
+        let output = Command::new("osascript")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .map_err(|e| format!("failed to run osascript: {e}"))?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("AppleScript launch failed: {stderr}"));
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(format!("AppleScript launch failed: {stderr}"));
+        }
+        Ok(())
     }
-    Ok(())
+
+    #[cfg(target_os = "windows")]
+    {
+        let _ = pref;
+        let ps_cmd = build_windows_ps_command(workspace_path, bin, args);
+        let mut wt = Command::new("wt.exe");
+        if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
+            wt.args(["-d", ws]);
+        }
+        wt.args(["powershell.exe", "-NoExit", "-Command", &ps_cmd]);
+        if wt.spawn().is_ok() {
+            return Ok(());
+        }
+
+        let mut fallback = Command::new("cmd");
+        fallback.args([
+            "/C",
+            "start",
+            "",
+            "powershell.exe",
+            "-NoExit",
+            "-Command",
+            &ps_cmd,
+        ]);
+        hide_windows_console(&mut fallback);
+        fallback
+            .spawn()
+            .map_err(|e| format!("failed to open Windows terminal: {e}"))?;
+        Ok(())
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = pref;
+        let shell_cmd = build_posix_cli_command(workspace_path, bin, args);
+        Command::new("x-terminal-emulator")
+            .args(["-e", "sh", "-lc", &format!("{shell_cmd}; exec sh")])
+            .spawn()
+            .map_err(|e| format!("failed to launch terminal: {e}"))?;
+        Ok(())
+    }
+}
+
+fn open_url_or_path(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let status = Command::new("open")
+            .arg(target)
+            .status()
+            .map_err(|e| format!("open {target} failed: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("open {target} exited with {status}"))
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", target]);
+        hide_windows_console(&mut cmd);
+        let status = cmd
+            .status()
+            .map_err(|e| format!("start {target} failed: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("start {target} exited with {status}"))
+        }
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let status = Command::new("xdg-open")
+            .arg(target)
+            .status()
+            .map_err(|e| format!("xdg-open {target} failed: {e}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("xdg-open {target} exited with {status}"))
+        }
+    }
 }
 
 fn open_antigravity_app(workspace_path: Option<&str>) -> Result<(), String> {
-    let mut cmd = Command::new("open");
-    cmd.args(["-a", "Antigravity"]);
-    if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
-        cmd.arg(ws);
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = Command::new("open");
+        cmd.args(["-a", "Antigravity"]);
+        if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
+            cmd.arg(ws);
+        }
+        cmd.status()
+            .map_err(|e| format!("open Antigravity failed: {e}"))?;
+        Ok(())
     }
-    cmd.status()
-        .map_err(|e| format!("open Antigravity failed: {e}"))?;
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let exe = PathBuf::from(local)
+                .join("Programs")
+                .join("Antigravity")
+                .join("Antigravity.exe");
+            if exe.is_file() {
+                let mut cmd = Command::new(&exe);
+                if let Some(ws) = workspace_path.filter(|s| !s.trim().is_empty()) {
+                    cmd.arg(ws);
+                }
+                cmd.spawn()
+                    .map_err(|e| format!("spawn Antigravity.exe failed: {e}"))?;
+                return Ok(());
+            }
+        }
+        open_url_or_path("antigravity://")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = workspace_path;
+        open_url_or_path("antigravity://")
+    }
 }
 
 fn open_claude_desktop_app() -> Result<(), String> {
-    let deep_link_ok = Command::new("open")
-        .arg("claude://code/new")
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false);
-    if deep_link_ok {
+    if open_url_or_path("claude://code/new").is_ok() {
         return Ok(());
     }
-    Command::new("open")
-        .args(["-a", "Claude"])
-        .status()
-        .map_err(|e| format!("open Claude Desktop failed: {e}"))?;
-    Ok(())
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .args(["-a", "Claude"])
+            .status()
+            .map_err(|e| format!("open Claude Desktop failed: {e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(local) = std::env::var("LOCALAPPDATA") {
+            let root = PathBuf::from(local);
+            for exe in [
+                root.join("AnthropicClaude").join("Claude.exe"),
+                root.join("Programs").join("Claude").join("Claude.exe"),
+            ] {
+                if exe.is_file() {
+                    Command::new(&exe)
+                        .spawn()
+                        .map_err(|e| format!("spawn Claude.exe failed: {e}"))?;
+                    return Ok(());
+                }
+            }
+        }
+        Err("Claude Desktop app not found.".to_string())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        Err("Claude Desktop app is not supported on this platform.".to_string())
+    }
 }
 
-fn copy_to_macos_clipboard(text: &str) -> Result<(), String> {
-    let mut child = Command::new("pbcopy")
-        .stdin(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("pbcopy spawn failed: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin
-            .write_all(text.as_bytes())
-            .map_err(|e| format!("pbcopy write failed: {e}"))?;
+fn copy_to_clipboard(text: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut child = Command::new("pbcopy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("pbcopy spawn failed: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("pbcopy write failed: {e}"))?;
+        }
+        child.wait().map_err(|e| format!("pbcopy wait failed: {e}"))?;
+        Ok(())
     }
-    child.wait().map_err(|e| format!("pbcopy wait failed: {e}"))?;
-    Ok(())
+    #[cfg(target_os = "windows")]
+    {
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::In.ReadToEnd() | Set-Clipboard",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        hide_windows_console(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("powershell Set-Clipboard spawn failed: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("clipboard write failed: {e}"))?;
+        }
+        child
+            .wait()
+            .map_err(|e| format!("clipboard wait failed: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let mut child = Command::new("wl-copy")
+            .stdin(Stdio::piped())
+            .spawn()
+            .or_else(|_| {
+                Command::new("xclip")
+                    .args(["-selection", "clipboard"])
+                    .stdin(Stdio::piped())
+                    .spawn()
+            })
+            .map_err(|e| format!("clipboard tool unavailable: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin
+                .write_all(text.as_bytes())
+                .map_err(|e| format!("clipboard write failed: {e}"))?;
+        }
+        let _ = child.wait();
+        Ok(())
+    }
 }
 
 /// Spawn `codex exec --skip-git-repo-check --json` reading the handoff prompt from stdin,
@@ -664,6 +987,7 @@ fn seed_codex_desktop_thread(
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    hide_windows_console(&mut cmd);
 
     let mut child = cmd
         .spawn()
@@ -709,13 +1033,21 @@ mod tests {
 
     #[test]
     fn test_shell_quote_and_command_builder() {
-        let cmd = build_cli_shell_command(
+        let cmd = build_posix_cli_command(
             Some("/Users/demo/my 'app'"),
             "claude",
             &["Read .ctxbaton/handoff.md"],
         );
         assert!(cmd.contains("cd '/Users/demo/my '\\''app'\\'''"));
         assert!(cmd.contains("claude 'Read .ctxbaton/handoff.md'"));
+
+        let ps_cmd = build_windows_ps_command(
+            Some(r"C:\Users\demo\my 'app'"),
+            r"C:\Users\demo\AppData\Roaming\npm\claude.cmd",
+            &["Read .ctxbaton/handoff.md"],
+        );
+        assert!(ps_cmd.contains("Set-Location -LiteralPath 'C:\\Users\\demo\\my ''app'''"));
+        assert!(ps_cmd.contains("& 'C:\\Users\\demo\\AppData\\Roaming\\npm\\claude.cmd' 'Read .ctxbaton/handoff.md'"));
     }
 
     #[test]
@@ -732,16 +1064,20 @@ mod tests {
             HandoffTarget::Codex,
             None,
             "Connect Local iPhone",
-        );
-        assert!(codex_scratch.as_deref().unwrap_or("").contains("/Documents/Codex/"));
+        )
+        .unwrap_or_default()
+        .replace('\\', "/");
+        assert!(codex_scratch.contains("/Documents/Codex/"));
 
         let cc_scratch = resolve_target_cwd_in_home(
             fake_home.path(),
             HandoffTarget::ClaudeCode,
             None,
             "Connect Local iPhone",
-        );
-        assert!(cc_scratch.as_deref().unwrap_or("").contains("/.claude/scratch/"));
+        )
+        .unwrap_or_default()
+        .replace('\\', "/");
+        assert!(cc_scratch.contains("/.claude/scratch/"));
 
         // Verify real existing workspace is preserved verbatim
         let real_ws = std::env::current_dir().unwrap();

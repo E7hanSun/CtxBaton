@@ -56,9 +56,13 @@ pub fn run() {
             // 1. Start debounced real-time file watcher
             watcher::start_background_watcher(handle.clone(), Arc::clone(&setup_db));
 
-            // 2. Setup macOS Menu Bar Tray Icon
+            // 2. Setup System Tray Icon (macOS Menu Bar / Windows System Tray)
+            #[cfg(target_os = "macos")]
+            let quick_label = "Quick Handoff (⌘⇧H)";
+            #[cfg(not(target_os = "macos"))]
+            let quick_label = "Quick Handoff (Ctrl+Shift+H)";
             let quick_item =
-                MenuItem::with_id(app, "quick_handoff", "Quick Handoff (⌘⇧H)", true, None::<&str>)?;
+                MenuItem::with_id(app, "quick_handoff", quick_label, true, None::<&str>)?;
             let show_item =
                 MenuItem::with_id(app, "show", "Open CtxBaton", true, None::<&str>)?;
             let sync_item =
@@ -107,22 +111,36 @@ pub fn run() {
                     }
                 });
 
-            if let Ok(tray_icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png")) {
-                tray_builder = tray_builder.icon_templated(tray_icon);
-            } else if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
+            #[cfg(target_os = "macos")]
+            {
+                if let Ok(tray_icon) =
+                    tauri::image::Image::from_bytes(include_bytes!("../icons/tray-template.png"))
+                {
+                    tray_builder = tray_builder.icon_templated(tray_icon);
+                } else if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                if let Some(icon) = app.default_window_icon() {
+                    tray_builder = tray_builder.icon(icon.clone());
+                }
             }
             let _ = tray_builder.build(app);
 
-            // 3. Register Global Shortcut: Cmd+Shift+H (macOS) / Ctrl+Shift+H (other)
+            // 3. Register Global Shortcut: Cmd+Shift+H (macOS) / Ctrl+Shift+H (Windows/Linux)
+            #[cfg(target_os = "macos")]
             let shortcut = Shortcut::new(Some(Modifiers::SUPER | Modifiers::SHIFT), Code::KeyH);
+            #[cfg(not(target_os = "macos"))]
+            let shortcut = Shortcut::new(Some(Modifiers::CONTROL | Modifiers::SHIFT), Code::KeyH);
             let shortcut_handle = handle.clone();
             if let Err(err) = app.global_shortcut().on_shortcut(shortcut, move |_app, _sc, ev| {
                 if ev.state == ShortcutState::Pressed {
                     trigger_quick_handoff(&shortcut_handle);
                 }
             }) {
-                eprintln!("[ctxbaton] global shortcut Cmd+Shift+H unavailable: {err}");
+                eprintln!("[ctxbaton] global shortcut unavailable: {err}");
             }
 
             Ok(())

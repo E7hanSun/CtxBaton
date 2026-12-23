@@ -518,7 +518,14 @@ fn claude_desktop_config_path(home: &Path) -> PathBuf {
             .join("Claude")
             .join("claude_desktop_config.json")
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
+    {
+        home.join("AppData")
+            .join("Roaming")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         home.join(".config")
             .join("Claude")

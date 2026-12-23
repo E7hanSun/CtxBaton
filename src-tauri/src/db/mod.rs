@@ -21,24 +21,36 @@ pub const SCRATCHPAD_WORKSPACE_ID: &str = "__scratchpad__";
 /// Classify a raw workspace/cwd path into either a canonical project path or the
 /// shared `__scratchpad__` bucket for ephemeral Codex/temp/root directories.
 pub fn classify_workspace_group(raw_path: &str) -> String {
-    let trimmed = raw_path.trim().trim_end_matches('/');
-    if trimmed.is_empty()
-        || trimmed == "/"
-        || trimmed == "/tmp"
-        || trimmed.starts_with("/tmp/")
-        || trimmed == "/private/tmp"
-        || trimmed.starts_with("/private/tmp/")
-        || trimmed.contains("/Documents/Codex/")
-        || trimmed.ends_with("/Documents/Codex")
-        || trimmed.contains("/.codex/worktrees/")
-        || trimmed.contains("/.gemini/antigravity/brain/")
-        || trimmed.contains("/.gemini/antigravity/scratch")
+    let trimmed = raw_path.trim().trim_end_matches(['/', '\\']);
+    let norm = trimmed.replace('\\', "/");
+    let lower = norm.to_ascii_lowercase();
+
+    let is_win_drive_root = norm.len() == 2
+        && norm.as_bytes()[0].is_ascii_alphabetic()
+        && norm.as_bytes()[1] == b':';
+
+    if norm.is_empty()
+        || norm == "/"
+        || is_win_drive_root
+        || lower == "/tmp"
+        || lower.starts_with("/tmp/")
+        || lower == "/private/tmp"
+        || lower.starts_with("/private/tmp/")
+        || lower.contains("/appdata/local/temp/")
+        || lower.ends_with("/appdata/local/temp")
+        || lower.contains("/documents/codex/")
+        || lower.ends_with("/documents/codex")
+        || lower.contains("/.codex/worktrees/")
+        || lower.contains("/.claude/scratch/")
+        || lower.ends_with("/.claude/scratch")
+        || lower.contains("/.gemini/antigravity/brain/")
+        || lower.contains("/.gemini/antigravity/scratch")
     {
         return SCRATCHPAD_WORKSPACE_ID.to_string();
     }
 
     // Group anonymous hash/UUID folders (e.g. `.../d940296d6f8e9e3a...`) into scratchpad
-    if let Some(last) = trimmed.rsplit('/').next()
+    if let Some(last) = norm.rsplit('/').next()
         && is_hex_or_uuid_slug(last)
     {
         return SCRATCHPAD_WORKSPACE_ID.to_string();
@@ -706,6 +718,19 @@ mod tests {
             SourceTool::Codex,
             "Hash dir",
             "/Users/demo/d940296d6f8e9e3a12345678",
+        );
+
+        assert_eq!(
+            classify_workspace_group(r"C:\Users\demo\Documents\Codex\2026-12-23\quick-chat"),
+            SCRATCHPAD_WORKSPACE_ID
+        );
+        assert_eq!(
+            classify_workspace_group(r"C:\Users\demo\AppData\Local\Temp\scratch"),
+            SCRATCHPAD_WORKSPACE_ID
+        );
+        assert_eq!(
+            classify_workspace_group(r"C:\Users\demo\code\CtxBaton\"),
+            r"C:\Users\demo\code\CtxBaton"
         );
 
         db.upsert_sessions_batch(&[
