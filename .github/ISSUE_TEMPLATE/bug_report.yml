@@ -17,7 +17,7 @@ body:
     id: version
     attributes:
       label: CtxBaton Version
-      placeholder: e.g. v0.1.0 or Preview
+      placeholder: e.g. v0.1.2
     validations:
       required: true
 

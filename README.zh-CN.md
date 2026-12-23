@@ -78,7 +78,7 @@ flowchart LR
 
 ### 直接下载安装包
 
-前往 [GitHub Releases](https://github.com/E7hanSun/CtxBaton/releases/latest) 下载正式版（或通过 [Preview](https://github.com/E7hanSun/CtxBaton/releases/tag/preview) 尝鲜最新 `main` 构建）：
+前往 [GitHub Releases](https://github.com/E7hanSun/CtxBaton/releases/latest) 下载正式版：
 
 - **macOS（Apple Silicon / Intel）**：下载对应芯片的 `.dmg`，将 **CtxBaton.app** 拖入 `/Applications`。
   - 未公证版本首次打开若提示「已损坏」或受 Gatekeeper 隔离，执行一次解除隔离即可：`xattr -dr com.apple.quarantine /Applications/CtxBaton.app`
