@@ -168,7 +168,7 @@ export function IdeBrandIcon({
     return (
       <ClaudeSparkIcon
         size={size}
-        className={`${monochrome ? "" : "text-[#D97757]"} ${className}`}
+        className={`${monochrome ? "text-[var(--label)]" : "text-[#D97757]"} ${className}`}
       />
     );
   }
@@ -176,14 +176,14 @@ export function IdeBrandIcon({
     return (
       <OpenAICodexIcon
         size={size}
-        className={`${monochrome ? "" : "text-[var(--label)]"} ${className}`}
+        className={`text-[var(--label)] ${className}`}
       />
     );
   }
   return (
     <AntigravityIcon
       size={size}
-      className={`${monochrome ? "" : "text-[#4285F4] dark:text-[#669DF6]"} ${className}`}
+      className={`${monochrome ? "text-[var(--label)]" : "text-[#4285F4] dark:text-[#669DF6]"} ${className}`}
     />
   );
 }

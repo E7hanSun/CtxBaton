@@ -15,7 +15,13 @@ import { RelayFlowView } from "./components/RelayFlowView";
 import { HistorySearchView } from "./components/HistorySearchView";
 import { ConfigHubView } from "./components/ConfigHubView";
 import { SettingsView } from "./components/SettingsView";
-import type { Session, SyncSummary, WorkspaceSummary } from "./types/ucf";
+import type {
+  DetectedIde,
+  Session,
+  SourceTool,
+  SyncSummary,
+  WorkspaceSummary,
+} from "./types/ucf";
 import "./App.css";
 
 type NavPage = "relay" | "history" | "config" | "settings";
@@ -47,20 +53,32 @@ function App() {
   const [syncSummary, setSyncSummary] = useState<SyncSummary | null>(null);
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [detectedIdes, setDetectedIdes] = useState<DetectedIde[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
+
+  const loadDetectedIdes = useCallback(async () => {
+    try {
+      const list = await api.detectIdes();
+      setDetectedIdes(list);
+    } catch {
+      // ignore transient errors
+    }
+  }, []);
 
   const loadData = useCallback(async () => {
     try {
-      const [ws, list] = await Promise.all([
+      const [ws, list, ides] = await Promise.all([
         api.listWorkspaces(),
         api.listSessions({
           includeArchived: true,
           includeSubagents: false,
           limit: 300,
         }),
+        api.detectIdes(),
       ]);
       setWorkspaces(ws);
       setSessions(list);
+      setDetectedIdes(ides);
       setSelectedId((prev) =>
         prev && list.some((s) => s.id === prev) ? prev : (list[0]?.id ?? null)
       );
@@ -139,9 +157,25 @@ function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [page]);
 
+  const activeTools: SourceTool[] = useMemo(() => {
+    if (detectedIdes.length === 0) {
+      return ["antigravity", "codex", "claude_code"];
+    }
+    const enabled = detectedIdes.filter((d) => d.enabled).map((d) => d.tool);
+    return enabled.length > 0 ? enabled : detectedIdes.map((d) => d.tool);
+  }, [detectedIdes]);
+
+  const visibleSessions = useMemo(
+    () => sessions.filter((s) => activeTools.includes(s.source_tool)),
+    [sessions, activeTools]
+  );
+
   const activeSession = useMemo(
-    () => sessions.find((s) => s.id === selectedId) ?? null,
-    [sessions, selectedId]
+    () =>
+      visibleSessions.find((s) => s.id === selectedId) ??
+      visibleSessions[0] ??
+      null,
+    [visibleSessions, selectedId]
   );
 
   const i18nValue = useMemo(
@@ -226,7 +260,8 @@ function App() {
         {/* Main Workspace */}
         {page === "relay" && (
           <RelayFlowView
-            sessions={sessions}
+            sessions={visibleSessions}
+            activeTools={activeTools}
             selectedId={selectedId}
             onSelectId={setSelectedId}
             syncing={syncing}
@@ -241,6 +276,7 @@ function App() {
         {page === "history" && (
           <HistorySearchView
             workspaces={workspaces}
+            activeTools={activeTools}
             initialSessionId={selectedId}
             onSendToRelay={(id) => {
               setSelectedId(id);
@@ -262,6 +298,8 @@ function App() {
             theme={theme}
             onThemeChange={setTheme}
             onBack={() => setPage("relay")}
+            detectedIdes={detectedIdes}
+            onIdesChanged={loadDetectedIdes}
             autoCheckUpdateTick={updateCheckTick}
           />
         )}

@@ -3,6 +3,7 @@ import type {
   AppSettings,
   ConfigHubSnapshot,
   ConfigSyncResult,
+  DetectedIde,
   HandoffOptions,
   HandoffPackage,
   HandoffTarget,
@@ -60,6 +61,10 @@ export const api = {
 
   saveSettings: (settings: AppSettings) =>
     invoke<void>("save_settings", { settings }),
+
+  detectIdes: () => invoke<DetectedIde[]>("detect_ides"),
+
+  openIdeApp: (tool: SourceTool) => invoke<void>("open_ide_app", { tool }),
 
   generateHandoff: (sessionId: string, options: HandoffOptions) =>
     invoke<HandoffPackage>("generate_handoff", {

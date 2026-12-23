@@ -13,7 +13,10 @@ use crate::config_sync::{
     ConfigSyncResult, SyncMcpRequest, SyncRulesRequest,
 };
 use crate::db::{IndexDb, WorkspaceSummary};
-use crate::handoff::launcher::{launch_handoff, LaunchResult};
+use crate::handoff::launcher::{
+    detect_installed_ides, launch_handoff, open_ide_app as launch_ide_app, DetectedIde,
+    LaunchResult,
+};
 use crate::handoff::llm::compress_with_llm;
 use crate::handoff::raw_transfer::{execute_raw_transfer, RawTarget, RawTransferResult};
 use crate::handoff::settings::AppSettings;
@@ -158,6 +161,29 @@ pub async fn save_settings(settings: AppSettings) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || settings.save())
         .await
         .map_err(|e| format!("save_settings failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn detect_ides(state: State<'_, AppState>) -> Result<Vec<DetectedIde>, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let counts = db
+            .lock()
+            .ok()
+            .and_then(|g| g.count_by_tool().ok())
+            .unwrap_or((0, 0, 0));
+        let settings = AppSettings::load();
+        detect_installed_ides(counts, &settings)
+    })
+    .await
+    .map_err(|e| format!("detect_ides failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn open_ide_app(tool: SourceTool) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || launch_ide_app(tool))
+        .await
+        .map_err(|e| format!("open_ide_app failed: {e}"))?
 }
 
 #[tauri::command]

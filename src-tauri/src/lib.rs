@@ -163,6 +163,8 @@ pub fn run() {
             commands::set_autostart_enabled,
             commands::get_settings,
             commands::save_settings,
+            commands::detect_ides,
+            commands::open_ide_app,
             commands::generate_handoff,
             commands::launch_handoff_target,
             commands::raw_native_transfer,

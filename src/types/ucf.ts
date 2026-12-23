@@ -140,6 +140,21 @@ export interface AppSettings {
     antigravity_ls_address: string;
     antigravity_csrf_token: string;
   };
+  tool_overrides: Record<string, boolean>;
+}
+
+export interface DetectedIde {
+  tool: SourceTool;
+  display_name: string;
+  detected: boolean;
+  enabled: boolean;
+  desktop_app_installed: boolean;
+  desktop_app_path: string | null;
+  cli_installed: boolean;
+  cli_path: string | null;
+  data_dir_exists: boolean;
+  data_dir_path: string | null;
+  session_count: number;
 }
 
 export interface LaunchResult {
