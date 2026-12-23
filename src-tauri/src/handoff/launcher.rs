@@ -322,13 +322,7 @@ pub async fn launch_handoff(
                     "Opening Claude Desktop App (Code)…",
                 );
                 open_claude_desktop_app()?;
-                let msg = if handoff_file.is_some() {
-                    "已唤起 Claude 桌面端（Code 标签页），写入 .ctxbaton/handoff.md 并复制交接包（直接粘贴即可）。"
-                        .to_string()
-                } else {
-                    "已唤起 Claude 桌面端（Code 标签页）并复制交接包到剪贴板（直接粘贴即可）。"
-                        .to_string()
-                };
+                let msg = "已打开 Claude，交接包已复制。".to_string();
                 emit_progress(app, "done", target, msg.clone());
                 return Ok(LaunchResult {
                     launched: true,
@@ -348,7 +342,7 @@ pub async fn launch_handoff(
             };
             emit_progress(app, "opening", target, "Opening terminal for Claude Code…");
             open_in_terminal(resolved_cwd.as_deref(), &claude_bin, &[prompt], settings.terminal)?;
-            let msg = "已在终端自动启动 Claude Code 并载入 .ctxbaton/handoff.md 交接上下文。".to_string();
+            let msg = "已在终端启动 Claude Code。".to_string();
             emit_progress(app, "done", target, msg.clone());
             Ok(LaunchResult {
                 launched: true,
@@ -398,9 +392,7 @@ pub async fn launch_handoff(
                         );
                         let deep_link = format!("codex://threads/{thread_id}");
                         let _ = open_url_or_path(&deep_link);
-                        let msg = format!(
-                            "已在 Codex 桌面端自动创建并打开带完整上下文的新会话（{thread_id}）！"
-                        );
+                        let msg = format!("已在 Codex 创建会话并打开（{thread_id}）。");
                         emit_progress(app, "done", target, msg.clone());
                         return Ok(LaunchResult {
                             launched: true,
@@ -425,7 +417,7 @@ pub async fn launch_handoff(
                         hide_windows_console(&mut cmd);
                         let _ = cmd.status();
                         let msg = format!(
-                            "自动建会话失败（{seed_err}），已为你打开 Codex 桌面端并复制交接包到剪贴板，直接粘贴即可。"
+                            "自动建会话失败（{seed_err}），已打开 Codex 并复制交接包。"
                         );
                         emit_progress(app, "done", target, msg.clone());
                         return Ok(LaunchResult {
@@ -491,8 +483,7 @@ pub async fn launch_handoff(
                     "Opening terminal with official `agy` CLI…",
                 );
                 if open_in_terminal(real_ws, &agy_bin, &args, settings.terminal).is_ok() {
-                    let msg = "已通过官方 `agy` CLI 在终端启动带上下文的 Antigravity 会话。"
-                        .to_string();
+                    let msg = "已在终端启动 Antigravity CLI。".to_string();
                     emit_progress(app, "done", target, msg.clone());
                     return Ok(LaunchResult {
                         launched: true,
@@ -533,9 +524,7 @@ pub async fn launch_handoff(
                 {
                     emit_progress(app, "opening", target, "Focusing Antigravity Desktop…");
                     let _ = open_antigravity_app(real_ws);
-                    let msg = format!(
-                        "已在 Antigravity 桌面端创建带完整上下文的新会话（{conv_id}）！"
-                    );
+                    let msg = format!("已在 Antigravity 创建会话并打开（{conv_id}）。");
                     emit_progress(app, "done", target, msg.clone());
                     return Ok(LaunchResult {
                         launched: true,
@@ -550,13 +539,7 @@ pub async fn launch_handoff(
             // 2. Directly open & focus Antigravity Desktop App (no terminal popup)
             emit_progress(app, "opening", target, "Focusing Antigravity Desktop…");
             open_antigravity_app(real_ws)?;
-            let msg = if handoff_file.is_some() {
-                "已唤起 Antigravity 桌面端，写入 .ctxbaton/handoff.md 并复制交接包（直接粘贴即可）。"
-                    .to_string()
-            } else {
-                "已唤起 Antigravity 桌面端并复制交接包到剪贴板（直接粘贴即可）。"
-                    .to_string()
-            };
+            let msg = "已打开 Antigravity，交接包已复制。".to_string();
             emit_progress(app, "done", target, msg.clone());
             Ok(LaunchResult {
                 launched: true,

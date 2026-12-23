@@ -198,14 +198,9 @@ export function SettingsView({
             <ArrowLeft className="h-3.5 w-3.5" />
             {t("back")}
           </button>
-          <div>
-            <h2 className="text-[14px] font-semibold text-[var(--label)]">
-              {t("settingsTitle")}
-            </h2>
-            <p className="text-[11.5px] text-[var(--label-2)]">
-              {t("settingsSubtitle")}
-            </p>
-          </div>
+          <h2 className="text-[14px] font-semibold text-[var(--label)]">
+            {t("settingsTitle")}
+          </h2>
         </div>
 
         <button
@@ -292,12 +287,7 @@ export function SettingsView({
               </div>
 
               <div className="flex items-center justify-between gap-4 px-4 py-3">
-                <div>
-                  <div className="text-[var(--label)]">{t("autostartLabel")}</div>
-                  <div className="text-[11px] text-[var(--label-3)] mt-0.5">
-                    {isMacOS() ? t("autostartHint") : t("autostartHintWin")}
-                  </div>
-                </div>
+                <span className="text-[var(--label)]">{t("autostartLabel")}</span>
                 <button
                   type="button"
                   role="switch"
@@ -557,27 +547,22 @@ export function SettingsView({
             </h3>
             <div className="rounded-[12px] border border-[var(--separator)] bg-[var(--bg-2)] p-4 space-y-3">
               <div className="flex items-center justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2 text-[var(--label)]">
-                    <span>{t("currentVersionLabel")}</span>
-                    <span className="rounded-md bg-[var(--fill-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--label-2)]">
-                      v{appVersion}
+                <div className="flex items-center gap-2 text-[var(--label)]">
+                  <span>{t("currentVersionLabel")}</span>
+                  <span className="rounded-md bg-[var(--fill-2)] px-1.5 py-0.5 font-mono text-[11px] text-[var(--label-2)]">
+                    v{appVersion}
+                  </span>
+                  {updateInfo && !updateInfo.available && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-[var(--green)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--green)]">
+                      <Check className="h-3 w-3" />
+                      {t("upToDate")}
                     </span>
-                    {updateInfo && !updateInfo.available && (
-                      <span className="inline-flex items-center gap-1 rounded-md bg-[var(--green)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--green)]">
-                        <Check className="h-3 w-3" />
-                        {t("upToDate")}
-                      </span>
-                    )}
-                    {updateInfo?.available && updateInfo.version && (
-                      <span className="rounded-md bg-[var(--accent)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)]">
-                        {t("updateAvailable", { version: updateInfo.version })}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-[var(--label-3)] mt-0.5">
-                    {t("updateHint")}
-                  </div>
+                  )}
+                  {updateInfo?.available && updateInfo.version && (
+                    <span className="rounded-md bg-[var(--accent)]/12 px-2 py-0.5 text-[11px] font-medium text-[var(--accent-text)]">
+                      {t("updateAvailable", { version: updateInfo.version })}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0">

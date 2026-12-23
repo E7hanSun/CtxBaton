@@ -604,14 +604,9 @@ export function RelayFlowView({
       {/* Step 3: Send To Target IDE */}
       <section className="flex w-[264px] shrink-0 flex-col justify-between bg-[var(--bg-2)]/40 p-4 overflow-y-auto">
         <div className="space-y-3">
-          <div>
-            <h2 className="text-[12.5px] font-semibold text-[var(--label)]">
-              {t("step3Title")}
-            </h2>
-            <p className="mt-1 text-[11.5px] text-[var(--label-2)] leading-relaxed">
-              {t("step3Hint")}
-            </p>
-          </div>
+          <h2 className="text-[12.5px] font-semibold text-[var(--label)]">
+            {t("step3Title")}
+          </h2>
 
           <div className="space-y-2">
             {targets.map((item) => {
