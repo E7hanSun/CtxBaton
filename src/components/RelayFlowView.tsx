@@ -38,6 +38,7 @@ import type {
 
 interface RelayFlowViewProps {
   sessions: Session[];
+  activeTools: SourceTool[];
   selectedId: string | null;
   onSelectId: (id: string) => void;
   syncing: boolean;
@@ -47,6 +48,7 @@ interface RelayFlowViewProps {
 
 export function RelayFlowView({
   sessions,
+  activeTools,
   selectedId,
   onSelectId,
   syncing,
@@ -319,13 +321,18 @@ export function RelayFlowView({
     },
   ];
 
-  // Exclude the source IDE itself from handoff targets
+  // Show only detected/enabled IDEs and exclude the source IDE itself
+  const enabledTargets = allTargets.filter((item) =>
+    activeTools.includes(item.tool)
+  );
   const targets = activeSession
-    ? allTargets.filter((item) => item.tool !== activeSession.source_tool)
-    : allTargets;
+    ? enabledTargets.filter((item) => item.tool !== activeSession.source_tool)
+    : enabledTargets;
 
   const rawTargets: RawTarget[] = (["claude_code", "codex"] as RawTarget[]).filter(
-    (rt) => !activeSession || rt !== activeSession.source_tool
+    (rt) =>
+      activeTools.includes(rt) &&
+      (!activeSession || rt !== activeSession.source_tool)
   );
 
   return (
@@ -378,30 +385,28 @@ export function RelayFlowView({
             >
               {t("allSources")}
             </button>
-            {(["claude_code", "codex", "antigravity"] as SourceTool[]).map(
-              (tool) => (
-                <button
-                  key={tool}
-                  onClick={() =>
-                    setToolFilter((cur) => (cur === tool ? null : tool))
-                  }
-                  title={
-                    tool === "claude_code"
-                      ? "Claude Code"
-                      : tool === "codex"
-                        ? "OpenAI Codex"
-                        : "Google Antigravity"
-                  }
-                  className={`flex-1 inline-flex items-center justify-center rounded-[6px] py-1 transition ${
-                    toolFilter === tool
-                      ? "bg-[var(--bg-elevated)] shadow-xs"
-                      : "opacity-65 hover:opacity-100"
-                  }`}
-                >
-                  <IdeBrandIcon tool={tool} size={13} />
-                </button>
-              )
-            )}
+            {activeTools.map((tool) => (
+              <button
+                key={tool}
+                onClick={() =>
+                  setToolFilter((cur) => (cur === tool ? null : tool))
+                }
+                title={
+                  tool === "claude_code"
+                    ? "Claude Code"
+                    : tool === "codex"
+                      ? "OpenAI Codex"
+                      : "Google Antigravity"
+                }
+                className={`flex-1 inline-flex items-center justify-center rounded-[6px] py-1 transition ${
+                  toolFilter === tool
+                    ? "bg-[var(--bg-elevated)] shadow-xs"
+                    : "opacity-65 hover:opacity-100"
+                }`}
+              >
+                <IdeBrandIcon tool={tool} size={13} />
+              </button>
+            ))}
           </div>
         </div>
 

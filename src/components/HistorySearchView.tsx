@@ -31,6 +31,7 @@ import type {
 
 interface HistorySearchViewProps {
   workspaces: WorkspaceSummary[];
+  activeTools: SourceTool[];
   initialSessionId: string | null;
   onSendToRelay: (sessionId: string) => void;
 }
@@ -62,6 +63,7 @@ function groupEvents(events: Event[], includeRawOutputs: boolean): TimelineItem[
 
 export function HistorySearchView({
   workspaces,
+  activeTools,
   initialSessionId,
   onSendToRelay,
 }: HistorySearchViewProps) {
@@ -139,9 +141,11 @@ export function HistorySearchView({
   }, [selectedId]);
 
   const items = useMemo(() => {
-    if (hits) return hits.map((h) => ({ session: h.session, snippet: h.snippet }));
-    return sessions.map((s) => ({ session: s, snippet: null as string | null }));
-  }, [hits, sessions]);
+    const raw = hits
+      ? hits.map((h) => ({ session: h.session, snippet: h.snippet }))
+      : sessions.map((s) => ({ session: s, snippet: null as string | null }));
+    return raw.filter((item) => activeTools.includes(item.session.source_tool));
+  }, [hits, sessions, activeTools]);
 
   const timeline = useMemo(
     () => (detail ? groupEvents(detail.events, showRawOutputs) : []),
@@ -183,23 +187,21 @@ export function HistorySearchView({
           >
             {t("allSources")}
           </button>
-          {(["claude_code", "codex", "antigravity"] as SourceTool[]).map(
-            (tool) => (
-              <button
-                key={tool}
-                onClick={() =>
-                  setToolFilter((cur) => (cur === tool ? null : tool))
-                }
-                className={`inline-flex items-center justify-center rounded-[6px] px-2 py-1 ${
-                  toolFilter === tool
-                    ? "bg-[var(--bg-elevated)] shadow-xs"
-                    : "opacity-65 hover:opacity-100"
-                }`}
-              >
-                <IdeBrandIcon tool={tool} size={13} />
-              </button>
-            )
-          )}
+          {activeTools.map((tool) => (
+            <button
+              key={tool}
+              onClick={() =>
+                setToolFilter((cur) => (cur === tool ? null : tool))
+              }
+              className={`inline-flex items-center justify-center rounded-[6px] px-2 py-1 ${
+                toolFilter === tool
+                  ? "bg-[var(--bg-elevated)] shadow-xs"
+                  : "opacity-65 hover:opacity-100"
+              }`}
+            >
+              <IdeBrandIcon tool={tool} size={13} />
+            </button>
+          ))}
         </div>
 
         <select

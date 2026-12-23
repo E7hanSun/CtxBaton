@@ -1,6 +1,7 @@
 //! Local user settings persistence (`~/Library/Application Support/CtxBaton/settings.json`).
 //! Strictly local-first; never uploaded or committed.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -96,6 +97,10 @@ pub struct AppSettings {
     pub llm: LlmSettings,
     #[serde(default)]
     pub launcher: LauncherSettings,
+    /// Optional per-tool enable overrides (`"claude_code" | "codex" | "antigravity"` -> bool).
+    /// When absent for a tool, CtxBaton defaults to enabling it automatically if detected locally.
+    #[serde(default)]
+    pub tool_overrides: BTreeMap<String, bool>,
 }
 
 impl AppSettings {
