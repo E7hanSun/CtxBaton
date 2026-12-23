@@ -28,7 +28,7 @@
 - **③ 一键交给目标工具**（零粘贴自动唤起 + 实时进度弹窗）：
   - **→ OpenAI Codex**：自动探测本机 / 内置 `CodexCLI`，后台创建带完整上下文的持久化会话，直接通过 `codex://threads/<id>` 在 Codex Desktop 中打开（真实工作区原样保留，临时会话自动归位到 `~/Documents/Codex/YYYY-MM-DD/`）。
   - **→ Claude Code**：自动写入 `.ctxbaton/handoff.md`，并在对应工作区拉起终端直接载入 `claude` 续跑。
-  - **→ Google Antigravity**：优先通过官方本地 `ConversationService` 或 `agy --add-dir -i` CLI 直建带上下文会话，自动优雅降级至剪贴板并唤起应用。
+  - **→ Google Antigravity**：默认直接唤起 Antigravity 桌面端并写入 `.ctxbaton/handoff.md` + 复制交接包（配置本地 `ConversationService` 时自动直建带上下文会话；设置中也可切换为 `agy` 终端 CLI 模式）。
 - **高级模式 · Raw Native `--resume` 直译**：支持 Claude Code ↔ OpenAI Codex 原生 JSONL 会话无损直译，生成可直接 `claude --resume` / `codex resume` 的原生会话文件。
 
 ### 2. 毫秒级跨工具全文检索

@@ -57,12 +57,22 @@ pub enum CodexLaunchMode {
     TerminalCli,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AntigravityLaunchMode {
+    #[default]
+    DesktopApp,
+    TerminalCli,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct LauncherSettings {
     #[serde(default)]
     pub terminal: TerminalPreference,
     #[serde(default)]
     pub codex_launch_mode: CodexLaunchMode,
+    #[serde(default)]
+    pub antigravity_launch_mode: AntigravityLaunchMode,
     #[serde(default)]
     pub antigravity_ls_address: String,
     #[serde(default)]

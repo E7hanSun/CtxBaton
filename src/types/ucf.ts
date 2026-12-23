@@ -122,6 +122,7 @@ export type LlmProvider =
 
 export type TerminalPreference = "auto" | "terminal" | "iterm";
 export type CodexLaunchMode = "auto" | "desktop_app" | "terminal_cli";
+export type AntigravityLaunchMode = "desktop_app" | "terminal_cli";
 
 export interface AppSettings {
   llm: {
@@ -133,6 +134,7 @@ export interface AppSettings {
   launcher: {
     terminal: TerminalPreference;
     codex_launch_mode: CodexLaunchMode;
+    antigravity_launch_mode: AntigravityLaunchMode;
     antigravity_ls_address: string;
     antigravity_csrf_token: string;
   };

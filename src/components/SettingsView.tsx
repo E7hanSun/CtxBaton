@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { useI18n, type Locale } from "../i18n";
 import type { ThemeMode } from "../lib/theme";
 import type {
+  AntigravityLaunchMode,
   AppSettings,
   CodexLaunchMode,
   LlmProvider,
@@ -59,6 +60,7 @@ export function SettingsView({
     launcher: {
       terminal: "auto",
       codex_launch_mode: "auto",
+      antigravity_launch_mode: "desktop_app",
       antigravity_ls_address: "",
       antigravity_csrf_token: "",
     },
@@ -426,6 +428,29 @@ export function SettingsView({
                   <option value="auto">{t("codexModeAuto")}</option>
                   <option value="desktop_app">{t("codexModeDesktop")}</option>
                   <option value="terminal_cli">{t("codexModeCli")}</option>
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                  {t("agyModeLabel")}
+                </label>
+                <select
+                  value={settings.launcher.antigravity_launch_mode}
+                  onChange={(e) =>
+                    setSettings((p) => ({
+                      ...p,
+                      launcher: {
+                        ...p.launcher,
+                        antigravity_launch_mode: e.target
+                          .value as AntigravityLaunchMode,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-2 text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option value="desktop_app">{t("agyModeDesktop")}</option>
+                  <option value="terminal_cli">{t("agyModeCli")}</option>
                 </select>
               </div>
 

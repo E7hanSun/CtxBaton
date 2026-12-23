@@ -17,7 +17,9 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
 use crate::db::{classify_workspace_group, SCRATCHPAD_WORKSPACE_ID};
-use crate::handoff::settings::{CodexLaunchMode, LauncherSettings, TerminalPreference};
+use crate::handoff::settings::{
+    AntigravityLaunchMode, CodexLaunchMode, LauncherSettings, TerminalPreference,
+};
 use crate::handoff::{write_handoff_file, HandoffTarget};
 
 #[derive(Debug, Clone, Serialize)]
@@ -321,27 +323,83 @@ pub async fn launch_handoff(
         }
         HandoffTarget::Antigravity => {
             let _ = copy_to_macos_clipboard(markdown);
-            // 1. Prefer official ConversationService HTTP+JSON API when credentials are present
+            let real_ws = resolved_cwd.as_deref();
+
+            // Optional CLI mode when explicitly chosen in Settings
+            if settings.antigravity_launch_mode == AntigravityLaunchMode::TerminalCli
+                && let Some(agy_bin) = resolve_agy_binary()
+            {
+                emit_progress(
+                    app,
+                    "seeding",
+                    target,
+                    "Starting official Antigravity CLI (`agy`) session…",
+                );
+                let prompt = if handoff_file.is_some() {
+                    "请先阅读 .ctxbaton/handoff.md 中的交接上下文，简短确认你已接手并等待我的下一条指令（暂不要修改文件）。"
+                } else {
+                    markdown
+                };
+                let mut args: Vec<&str> = Vec::new();
+                if let Some(ws) = real_ws {
+                    args.push("--add-dir");
+                    args.push(ws);
+                }
+                args.push("-i");
+                args.push(prompt);
+
+                let shell_cmd = build_cli_shell_command(real_ws, &agy_bin, &args);
+                emit_progress(
+                    app,
+                    "opening",
+                    target,
+                    "Opening terminal with official `agy` CLI…",
+                );
+                if open_in_macos_terminal(&shell_cmd, settings.terminal).is_ok() {
+                    let msg = "已通过官方 `agy` CLI 在终端启动带上下文的 Antigravity 会话。"
+                        .to_string();
+                    emit_progress(app, "done", target, msg.clone());
+                    return Ok(LaunchResult {
+                        launched: true,
+                        method: "antigravity_cli".to_string(),
+                        message: msg,
+                        handoff_file,
+                        conversation_id: None,
+                    });
+                }
+            }
+
+            // Default Desktop App mode:
+            // 1. If local ConversationService credentials are configured, create conversation directly
             let ls_addr = if !settings.antigravity_ls_address.trim().is_empty() {
                 Some(settings.antigravity_ls_address.trim().to_string())
             } else {
-                std::env::var("ANTIGRAVITY_LS_ADDRESS").ok().filter(|s| !s.is_empty())
+                std::env::var("ANTIGRAVITY_LS_ADDRESS")
+                    .ok()
+                    .filter(|s| !s.is_empty())
             };
             let csrf = if !settings.antigravity_csrf_token.trim().is_empty() {
                 Some(settings.antigravity_csrf_token.trim().to_string())
             } else {
-                std::env::var("ANTIGRAVITY_CSRF_TOKEN").ok().filter(|s| !s.is_empty())
+                std::env::var("ANTIGRAVITY_CSRF_TOKEN")
+                    .ok()
+                    .filter(|s| !s.is_empty())
             };
 
             if let (Some(addr), Some(token)) = (ls_addr, csrf) {
-                emit_progress(app, "seeding", target, "Creating Antigravity conversation via local API…");
+                emit_progress(
+                    app,
+                    "seeding",
+                    target,
+                    "Creating Antigravity conversation via local API…",
+                );
                 if let Ok(conv_id) =
                     create_antigravity_conversation(&addr, &token, title, markdown).await
                 {
-                    emit_progress(app, "opening", target, "Focusing Antigravity…");
-                    let _ = open_antigravity_app(workspace_path);
+                    emit_progress(app, "opening", target, "Focusing Antigravity Desktop…");
+                    let _ = open_antigravity_app(real_ws);
                     let msg = format!(
-                        "已通过 Antigravity 本地接口创建带完整上下文的新会话（{conv_id}）！"
+                        "已在 Antigravity 桌面端创建带完整上下文的新会话（{conv_id}）！"
                     );
                     emit_progress(app, "done", target, msg.clone());
                     return Ok(LaunchResult {
@@ -354,52 +412,20 @@ pub async fn launch_handoff(
                 }
             }
 
-            // 2. Use official `agy` CLI interactive mode (`agy -i ...`) to create & enter a live synced session
-            if let Some(agy_bin) = resolve_agy_binary() {
-                emit_progress(app, "seeding", target, "Starting official Antigravity CLI (`agy`) session…");
-                let agy_ws = workspace_path
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty() && Path::new(s).is_dir());
-                let written_for_agy = match agy_ws {
-                    Some(ws) => write_handoff_file(ws, markdown).ok(),
-                    None => handoff_file.clone(),
-                };
-                let prompt = if written_for_agy.is_some() {
-                    "请先阅读 .ctxbaton/handoff.md 中的交接上下文，简短确认你已接手并等待我的下一条指令（暂不要修改文件）。"
-                } else {
-                    markdown
-                };
-                let mut args: Vec<&str> = Vec::new();
-                if let Some(ws) = agy_ws {
-                    args.push("--add-dir");
-                    args.push(ws);
-                }
-                args.push("-i");
-                args.push(prompt);
-
-                let shell_cmd = build_cli_shell_command(agy_ws, &agy_bin, &args);
-                emit_progress(app, "opening", target, "Opening terminal with official `agy` CLI…");
-                if open_in_macos_terminal(&shell_cmd, settings.terminal).is_ok() {
-                    let msg = "已通过官方 `agy` CLI 自动启动带完整上下文的 Antigravity 会话（同步至桌面端历史）。".to_string();
-                    emit_progress(app, "done", target, msg.clone());
-                    return Ok(LaunchResult {
-                        launched: true,
-                        method: "antigravity_cli".to_string(),
-                        message: msg,
-                        handoff_file: written_for_agy,
-                        conversation_id: None,
-                    });
-                }
-            }
-
-            // 3. Fallback: focus Antigravity app with clipboard populated
-            emit_progress(app, "opening", target, "Focusing Antigravity…");
-            let _ = open_antigravity_app(workspace_path);
-            let msg = "已写入 .ctxbaton/handoff.md、复制交接包到剪贴板并聚焦 Antigravity（按 Cmd+V 粘贴即可）。".to_string();
+            // 2. Directly open & focus Antigravity Desktop App (no terminal popup)
+            emit_progress(app, "opening", target, "Focusing Antigravity Desktop…");
+            open_antigravity_app(real_ws)?;
+            let msg = if handoff_file.is_some() {
+                "已唤起 Antigravity 桌面端，写入 .ctxbaton/handoff.md 并复制交接包（直接 Cmd+V 粘贴即可）。"
+                    .to_string()
+            } else {
+                "已唤起 Antigravity 桌面端并复制交接包到剪贴板（直接 Cmd+V 粘贴即可）。"
+                    .to_string()
+            };
             emit_progress(app, "done", target, msg.clone());
             Ok(LaunchResult {
                 launched: true,
-                method: "antigravity_clipboard".to_string(),
+                method: "antigravity_desktop".to_string(),
                 message: msg,
                 handoff_file,
                 conversation_id: None,

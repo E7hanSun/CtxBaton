@@ -28,7 +28,7 @@
 - **③ One-Click Zero-Paste Launch** (with live progress modal):
   - **→ OpenAI Codex**: Automatically resolves local or bundled `CodexCLI`, seeds a persisted Codex thread with your full handoff context in the background, and opens it directly in Codex Desktop via `codex://threads/<id>` (real project paths stay intact; ephemeral sessions route to `~/Documents/Codex/YYYY-MM-DD/`).
   - **→ Claude Code**: Writes `.ctxbaton/handoff.md` and launches a terminal in the target workspace running `claude` pre-loaded with the handoff prompt.
-  - **→ Google Antigravity**: Prefers the official local `ConversationService` API or `agy --add-dir -i` CLI to create a context-seeded conversation directly, gracefully falling back to clipboard + app activation.
+  - **→ Google Antigravity**: Directly focuses the Antigravity Desktop App with `.ctxbaton/handoff.md` and clipboard ready (or seeds a conversation automatically via `ConversationService` when configured; optional `agy` terminal CLI mode available in Settings).
 - **Advanced · Raw Native `--resume` Transfer**: Losslessly converts session logs between Claude Code and OpenAI Codex native JSONL formats so you can resume directly with `claude --resume` or `codex resume`.
 
 ### 2. Millisecond Cross-IDE Full-Text Search
