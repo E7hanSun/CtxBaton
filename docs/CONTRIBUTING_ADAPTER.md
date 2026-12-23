@@ -13,10 +13,13 @@ CtxBaton 的核心设计原则之一是 **UCF（Universal Context Format）统�
    - 严禁修改目标 GUI 应用的私有二进制状态库。
 2. **无锁增量扫描**：
    - `sync_all_adapters_lockfree()` 在不持有 SQLite 锁的情况下并行/顺序扫描磁盘，并通过 `(source_mtime_ms, source_size_bytes)` 指纹跳过未变更会话。
+   - **扫描结果即事实**：`discover_sessions()` 每次都要返回该工具当前存在的全部会话，本次没返回的会话会从索引中移除。扫描失败（目录不可读、数据库打不开）时必须返回 `Err`，不要返回空列表，否则已索引的会话会被清空。
+   - **全文提取有时间预算**：每轮同步只在预算内调用 `extract_fts_body()`（从最新的会话开始），其余会话先按标题和预览入库，由后台补完。因此 `discover_sessions()` 要保持轻量，重活放在 `extract_fts_body()` 里。
    - 若工具将多条会话记录在单一索引/大文件中，请重写 `discover_with_bodies()` 一次遍历产出 `inline_fts_body`，避免 $O(N^2)$ 重复扫盘。
 3. **流式解析与内存上限**：
    - 使用 `adapters::open_maybe_zst()` 流式读取 `.jsonl` 或 `.zst` 压缩日志，避免一次性读入几百 MB 的文件。
    - 使用 `ucf::truncate_utf8()` 约束单条事件长度（`MAX_EVENT_CONTENT_BYTES`）与 FTS 摘要长度（`DEFAULT_FTS_BODY_BUDGET_BYTES`）。
+   - 长会话保留首尾：`load_detail()` 用 `adapters::collect_windowed_events()`，`extract_fts_body()` 用 `collect_events_near_ends()` 加 `fts_body_from_events()`，不要读满上限就停在会话开头。
 4. **噪声过滤**：
    - 过滤子代理内部派生线程、空会话，以及工具自动注入的系统/插件目录块，避免污染用户的会话列表与搜索结果。
 

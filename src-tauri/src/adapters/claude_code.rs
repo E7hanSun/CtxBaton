@@ -19,7 +19,7 @@ use walkdir::WalkDir;
 use crate::adapters::{
     collect_windowed_events, file_fingerprint, fts_body_from_events, lossy_lines, open_maybe_zst,
     parse_timestamp_ms, window_events, AdapterError, DiscoveredSession, SessionAdapter,
-    MAX_EVENT_CONTENT_BYTES,
+    FTS_EVENT_WINDOW, MAX_EVENT_CONTENT_BYTES,
 };
 
 /// Parsed metadata per session file, keyed by path and reused while the file's
@@ -515,7 +515,7 @@ impl SessionAdapter for ClaudeCodeAdapter {
         session: &Session,
         max_bytes: usize,
     ) -> Result<String, AdapterError> {
-        let detail = self.load_detail(session, 160)?;
+        let detail = self.load_detail(session, FTS_EVENT_WINDOW)?;
         Ok(fts_body_from_events(&detail.events, max_bytes))
     }
 }
