@@ -50,7 +50,7 @@ pub struct SyncMcpRequest {
     pub command: Option<String>,
     pub args: Vec<String>,
     pub url: Option<String>,
-    pub targets: Vec<String>, // "project_mcp" | "claude_code" | "codex" | "antigravity"
+    pub targets: Vec<String>, // "project_mcp" | "claude_code" | "claude_desktop" | "codex" | "antigravity"
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -175,6 +175,13 @@ pub fn sync_mcp_server_with_home(
                 }
                 written_paths.push(p.to_string_lossy().to_string());
             }
+            "claude_desktop" => {
+                let p = claude_desktop_config_path(home);
+                if let Some(bak) = merge_json_mcp_file(&p, name, req)? {
+                    backups.push(bak);
+                }
+                written_paths.push(p.to_string_lossy().to_string());
+            }
             "antigravity" => {
                 let p = home.join(".gemini").join("antigravity").join("mcp_config.json");
                 if let Some(bak) = merge_json_mcp_file(&p, name, req)? {
@@ -210,6 +217,12 @@ fn discover_all_mcp_servers(workspace: &Path, home: &Path) -> Vec<McpServerEntry
     read_json_mcp_servers(
         &home.join(".claude").join("settings.json"),
         "claude_code",
+        &mut map,
+    );
+    // 2b. Claude Desktop `~/Library/Application Support/Claude/claude_desktop_config.json`
+    read_json_mcp_servers(
+        &claude_desktop_config_path(home),
+        "claude_desktop",
         &mut map,
     );
     // 3. Antigravity `~/.gemini/antigravity/mcp_config.json` & `~/.gemini/antigravity/mcp/`
@@ -497,6 +510,22 @@ fn upsert_codex_toml_mcp(
     Ok(backup)
 }
 
+fn claude_desktop_config_path(home: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library")
+            .join("Application Support")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        home.join(".config")
+            .join("Claude")
+            .join("claude_desktop_config.json")
+    }
+}
+
 fn push_unique(vec: &mut Vec<String>, val: &str) {
     if !vec.iter().any(|x| x == val) {
         vec.push(val.to_string());
@@ -525,7 +554,7 @@ mod tests {
         assert_eq!(res.written_paths.len(), 2);
         assert_eq!(res.backups.len(), 1);
 
-        // Sync an MCP server across project_mcp, claude_code, codex, antigravity
+        // Sync an MCP server across project_mcp, claude_code, claude_desktop, codex, antigravity
         let mcp_res = sync_mcp_server_with_home(
             &SyncMcpRequest {
                 workspace_path: ws_dir.path().to_string_lossy().to_string(),
@@ -536,6 +565,7 @@ mod tests {
                 targets: vec![
                     "project_mcp".to_string(),
                     "claude_code".to_string(),
+                    "claude_desktop".to_string(),
                     "codex".to_string(),
                     "antigravity".to_string(),
                 ],
@@ -543,13 +573,17 @@ mod tests {
             home_dir.path(),
         )
         .unwrap();
-        assert_eq!(mcp_res.written_paths.len(), 4);
+        assert_eq!(mcp_res.written_paths.len(), 5);
 
         // Inspect snapshot and verify full convergence
         let snap = inspect_workspace_config_with_home(ws_dir.path(), home_dir.path()).unwrap();
         assert!(snap.rules_in_sync);
         assert_eq!(snap.mcp_servers.len(), 1);
         assert_eq!(snap.mcp_servers[0].name, "context7");
-        assert_eq!(snap.mcp_servers[0].sources.len(), 4);
+        assert_eq!(snap.mcp_servers[0].sources.len(), 5);
+        assert!(snap.mcp_servers[0]
+            .sources
+            .iter()
+            .any(|s| s == "claude_desktop"));
     }
 }

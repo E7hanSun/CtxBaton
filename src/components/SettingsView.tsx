@@ -7,6 +7,7 @@ import type { ThemeMode } from "../lib/theme";
 import type {
   AntigravityLaunchMode,
   AppSettings,
+  ClaudeLaunchMode,
   CodexLaunchMode,
   LlmProvider,
   TerminalPreference,
@@ -59,6 +60,7 @@ export function SettingsView({
     llm: { provider: "none", base_url: "", api_key: "", model: "" },
     launcher: {
       terminal: "auto",
+      claude_launch_mode: "auto",
       codex_launch_mode: "auto",
       antigravity_launch_mode: "desktop_app",
       antigravity_ls_address: "",
@@ -408,6 +410,29 @@ export function SettingsView({
               {t("launcherSection")}
             </h3>
             <div className="rounded-[12px] border border-[var(--separator)] bg-[var(--bg-2)] p-4 space-y-3">
+              <div>
+                <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                  {t("claudeModeLabel")}
+                </label>
+                <select
+                  value={settings.launcher.claude_launch_mode}
+                  onChange={(e) =>
+                    setSettings((p) => ({
+                      ...p,
+                      launcher: {
+                        ...p.launcher,
+                        claude_launch_mode: e.target.value as ClaudeLaunchMode,
+                      },
+                    }))
+                  }
+                  className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-2 text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                >
+                  <option value="auto">{t("claudeModeAuto")}</option>
+                  <option value="desktop_app">{t("claudeModeDesktop")}</option>
+                  <option value="terminal_cli">{t("claudeModeCli")}</option>
+                </select>
+              </div>
+
               <div>
                 <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
                   {t("codexModeLabel")}

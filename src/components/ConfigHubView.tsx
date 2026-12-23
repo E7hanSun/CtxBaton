@@ -24,6 +24,7 @@ interface ConfigHubViewProps {
 const MCP_TARGETS = [
   { id: "project_mcp", label: ".mcp.json" },
   { id: "claude_code", label: "Claude Code" },
+  { id: "claude_desktop", label: "Claude Desktop" },
   { id: "codex", label: "Codex" },
   { id: "antigravity", label: "Antigravity" },
 ];

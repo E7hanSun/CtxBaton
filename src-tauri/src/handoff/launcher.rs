@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::db::{classify_workspace_group, SCRATCHPAD_WORKSPACE_ID};
 use crate::handoff::settings::{
-    AntigravityLaunchMode, CodexLaunchMode, LauncherSettings, TerminalPreference,
+    AntigravityLaunchMode, ClaudeLaunchMode, CodexLaunchMode, LauncherSettings, TerminalPreference,
 };
 use crate::handoff::{write_handoff_file, HandoffTarget};
 
@@ -98,6 +98,10 @@ pub fn resolve_agy_binary() -> Option<String> {
 pub fn has_codex_desktop_app() -> bool {
     Path::new("/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex").is_file()
         || Path::new("/Applications/Codex.app").is_dir()
+}
+
+pub fn has_claude_desktop_app() -> bool {
+    Path::new("/Applications/Claude.app").is_dir()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,8 +204,39 @@ pub async fn launch_handoff(
 
     match target {
         HandoffTarget::ClaudeCode => {
-            let claude_bin = resolve_claude_binary();
             let _ = copy_to_macos_clipboard(markdown);
+            let use_desktop = match settings.claude_launch_mode {
+                ClaudeLaunchMode::DesktopApp => true,
+                ClaudeLaunchMode::TerminalCli => false,
+                ClaudeLaunchMode::Auto => has_claude_desktop_app(),
+            };
+
+            if use_desktop {
+                emit_progress(
+                    app,
+                    "opening",
+                    target,
+                    "Opening Claude Desktop App (Code)…",
+                );
+                open_claude_desktop_app()?;
+                let msg = if handoff_file.is_some() {
+                    "已唤起 Claude 桌面端（Code 标签页），写入 .ctxbaton/handoff.md 并复制交接包（直接 Cmd+V 粘贴即可）。"
+                        .to_string()
+                } else {
+                    "已唤起 Claude 桌面端（Code 标签页）并复制交接包到剪贴板（直接 Cmd+V 粘贴即可）。"
+                        .to_string()
+                };
+                emit_progress(app, "done", target, msg.clone());
+                return Ok(LaunchResult {
+                    launched: true,
+                    method: "claude_desktop".to_string(),
+                    message: msg,
+                    handoff_file,
+                    conversation_id: None,
+                });
+            }
+
+            let claude_bin = resolve_claude_binary();
             emit_progress(app, "seeding", target, "Preparing Claude Code CLI session…");
             let prompt = if handoff_file.is_some() {
                 "请先阅读 .ctxbaton/handoff.md 中的交接上下文，简短确认你已接手并等待我的下一条指令（暂不要修改文件）。"
@@ -579,6 +614,22 @@ fn open_antigravity_app(workspace_path: Option<&str>) -> Result<(), String> {
     }
     cmd.status()
         .map_err(|e| format!("open Antigravity failed: {e}"))?;
+    Ok(())
+}
+
+fn open_claude_desktop_app() -> Result<(), String> {
+    let deep_link_ok = Command::new("open")
+        .arg("claude://code/new")
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+    if deep_link_ok {
+        return Ok(());
+    }
+    Command::new("open")
+        .args(["-a", "Claude"])
+        .status()
+        .map_err(|e| format!("open Claude Desktop failed: {e}"))?;
     Ok(())
 }
 

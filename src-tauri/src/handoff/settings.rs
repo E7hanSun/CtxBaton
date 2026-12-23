@@ -50,6 +50,15 @@ pub enum TerminalPreference {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum ClaudeLaunchMode {
+    #[default]
+    Auto,
+    DesktopApp,
+    TerminalCli,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum CodexLaunchMode {
     #[default]
     Auto,
@@ -69,6 +78,8 @@ pub enum AntigravityLaunchMode {
 pub struct LauncherSettings {
     #[serde(default)]
     pub terminal: TerminalPreference,
+    #[serde(default)]
+    pub claude_launch_mode: ClaudeLaunchMode,
     #[serde(default)]
     pub codex_launch_mode: CodexLaunchMode,
     #[serde(default)]

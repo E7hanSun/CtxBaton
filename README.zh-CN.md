@@ -27,7 +27,7 @@
 - **② 确认交接包**：实时预览与编辑高密度结构化交接包（核心目标、已完成变更、已否决方案、当前卡点、下一步指令），支持一键附带**实时 Git Diff 快照**与关联 Artifacts；提供**本地规则引擎（零延迟/零费用）**与**多厂商 LLM 深度压缩**（OpenAI-compatible / Anthropic / Gemini / Ollama）。
 - **③ 一键交给目标工具**（零粘贴自动唤起 + 实时进度弹窗）：
   - **→ OpenAI Codex**：自动探测本机 / 内置 `CodexCLI`，后台创建带完整上下文的持久化会话，直接通过 `codex://threads/<id>` 在 Codex Desktop 中打开（真实工作区原样保留，临时会话自动归位到 `~/Documents/Codex/YYYY-MM-DD/`）。
-  - **→ Claude Code**：自动写入 `.ctxbaton/handoff.md`，并在对应工作区拉起终端直接载入 `claude` 续跑。
+  - **→ Claude Code / Claude 桌面端**：默认优先唤起 Claude 桌面端（`claude://code/new`），同时写入 `.ctxbaton/handoff.md` 并复制交接包；未安装桌面端或在设置中切换时自动走终端 `claude` CLI。
   - **→ Google Antigravity**：默认直接唤起 Antigravity 桌面端并写入 `.ctxbaton/handoff.md` + 复制交接包（配置本地 `ConversationService` 时自动直建带上下文会话；设置中也可切换为 `agy` 终端 CLI 模式）。
 - **高级模式 · Raw Native `--resume` 直译**：支持 Claude Code ↔ OpenAI Codex 原生 JSONL 会话无损直译，生成可直接 `claude --resume` / `codex resume` 的原生会话文件。
 

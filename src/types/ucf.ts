@@ -121,6 +121,7 @@ export type LlmProvider =
   | "ollama";
 
 export type TerminalPreference = "auto" | "terminal" | "iterm";
+export type ClaudeLaunchMode = "auto" | "desktop_app" | "terminal_cli";
 export type CodexLaunchMode = "auto" | "desktop_app" | "terminal_cli";
 export type AntigravityLaunchMode = "desktop_app" | "terminal_cli";
 
@@ -133,6 +134,7 @@ export interface AppSettings {
   };
   launcher: {
     terminal: TerminalPreference;
+    claude_launch_mode: ClaudeLaunchMode;
     codex_launch_mode: CodexLaunchMode;
     antigravity_launch_mode: AntigravityLaunchMode;
     antigravity_ls_address: string;

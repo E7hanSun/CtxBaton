@@ -27,7 +27,7 @@
 - **② Review & Refine the Handoff Pack**: Preview and edit a high-density structured handoff package (Core Goal, Completed Changes, Rejected Approaches, Current Blockers, Next Steps) with optional **live Git diff snapshots** and linked artifacts. Supports both a **zero-latency local rule engine** and **multi-provider LLM semantic compression** (OpenAI-compatible / Anthropic / Gemini / Ollama).
 - **③ One-Click Zero-Paste Launch** (with live progress modal):
   - **→ OpenAI Codex**: Automatically resolves local or bundled `CodexCLI`, seeds a persisted Codex thread with your full handoff context in the background, and opens it directly in Codex Desktop via `codex://threads/<id>` (real project paths stay intact; ephemeral sessions route to `~/Documents/Codex/YYYY-MM-DD/`).
-  - **→ Claude Code**: Writes `.ctxbaton/handoff.md` and launches a terminal in the target workspace running `claude` pre-loaded with the handoff prompt.
+  - **→ Claude Code / Claude Desktop**: Defaults to launching the Claude Desktop App (`claude://code/new`) with `.ctxbaton/handoff.md` written and the brief copied to clipboard; automatically falls back to (or switches via Settings to) terminal `claude` CLI.
   - **→ Google Antigravity**: Directly focuses the Antigravity Desktop App with `.ctxbaton/handoff.md` and clipboard ready (or seeds a conversation automatically via `ConversationService` when configured; optional `agy` terminal CLI mode available in Settings).
 - **Advanced · Raw Native `--resume` Transfer**: Losslessly converts session logs between Claude Code and OpenAI Codex native JSONL formats so you can resume directly with `claude --resume` or `codex resume`.
 
