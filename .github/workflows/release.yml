@@ -162,6 +162,46 @@ jobs:
             -R "${{ github.repository }}" \
             --clobber
 
+      - name: Normalize latest.json download URLs for public OTA
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          if ! gh release download "$TAG" -R "$REPO" --pattern "latest.json" --dir .; then
+            echo "No latest.json present; skipping URL normalization."
+            exit 0
+          fi
+
+          gh release view "$TAG" -R "$REPO" --json assets > release-assets-meta.json
+
+          node -e '
+            const fs = require("node:fs");
+            const repo = process.env.REPO;
+            const tag = process.env.TAG;
+            const latest = JSON.parse(fs.readFileSync("latest.json", "utf8"));
+            const meta = JSON.parse(fs.readFileSync("release-assets-meta.json", "utf8"));
+            const byApiUrl = new Map();
+            for (const a of meta.assets || []) {
+              if (a.apiUrl && a.name) {
+                byApiUrl.set(a.apiUrl, `https://github.com/${repo}/releases/download/${tag}/${a.name}`);
+              }
+            }
+            let changed = false;
+            for (const entry of Object.values(latest.platforms || {})) {
+              if (entry && typeof entry.url === "string" && byApiUrl.has(entry.url)) {
+                entry.url = byApiUrl.get(entry.url);
+                changed = true;
+              }
+            }
+            if (changed) {
+              fs.writeFileSync("latest.json", JSON.stringify(latest, null, 2) + "\n");
+              console.log("Normalized latest.json asset URLs to public releases/download paths.");
+            }
+          '
+
+          gh release upload "$TAG" latest.json -R "$REPO" --clobber
+
       - name: Append auto-generated changelog to release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
