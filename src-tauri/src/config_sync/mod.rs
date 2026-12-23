@@ -1,5 +1,6 @@
 //! Project-level Rules (`AGENTS.md` / `CLAUDE.md`) and MCP configuration sync engine.
-//! Every write creates a `.bak` backup first to prevent accidental data loss.
+//! Every overwrite takes a timestamped backup first and aborts if the backup fails;
+//! files that cannot be parsed are never rewritten.
 
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -7,6 +8,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use toml_edit::{Array, DocumentMut, Item, Table};
+
+/// Timestamped backups kept per config file; older ones are pruned.
+const MAX_BACKUPS_PER_FILE: usize = 5;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuleFileState {
@@ -120,13 +125,9 @@ pub fn sync_project_rules(req: &SyncRulesRequest) -> Result<ConfigSyncResult, St
         }
         let dest = ws.join(target);
         if dest.is_file() {
-            fs::create_dir_all(&backup_dir)
-                .map_err(|e| format!("create backup dir failed: {e}"))?;
-            let bak = backup_dir.join(format!("{target}.bak"));
-            let _ = fs::copy(&dest, &bak);
-            backups.push(bak.to_string_lossy().to_string());
+            backups.push(backup_file(&dest, &backup_dir, target)?);
         }
-        fs::write(&dest, &req.content).map_err(|e| format!("write {target} failed: {e}"))?;
+        write_atomic(&dest, &req.content)?;
         written_paths.push(dest.to_string_lossy().to_string());
     }
 
@@ -412,101 +413,239 @@ fn read_codex_toml_mcp_servers(path: &Path, map: &mut BTreeMap<String, McpServer
     }
 }
 
+/// Copy `src` to `<backup_dir>/<base_name>.<timestamp>.bak` and prune old backups.
+/// Fails (so the caller aborts before writing) when the copy cannot be made.
+fn backup_file(src: &Path, backup_dir: &Path, base_name: &str) -> Result<String, String> {
+    fs::create_dir_all(backup_dir).map_err(|e| format!("create backup dir failed: {e}"))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%3f").to_string();
+    let mut bak = backup_dir.join(format!("{base_name}.{stamp}.bak"));
+    let mut n = 1;
+    while bak.exists() {
+        bak = backup_dir.join(format!("{base_name}.{stamp}-{n}.bak"));
+        n += 1;
+    }
+    fs::copy(src, &bak).map_err(|e| {
+        format!(
+            "backup of {} failed, nothing was written: {e}",
+            src.display()
+        )
+    })?;
+    prune_old_backups(backup_dir, base_name);
+    Ok(bak.to_string_lossy().to_string())
+}
+
+fn backup_beside(path: &Path) -> Result<String, String> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    backup_file(path, dir, &format!("{file_name}.ctxbaton"))
+}
+
+fn prune_old_backups(backup_dir: &Path, base_name: &str) {
+    let prefix = format!("{base_name}.");
+    let Ok(entries) = fs::read_dir(backup_dir) else {
+        return;
+    };
+    let mut ours: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|name| name.strip_prefix(&prefix))
+                .and_then(|rest| rest.strip_suffix(".bak"))
+                .is_some_and(|stamp| {
+                    stamp.len() >= 18 && stamp.chars().all(|c| c.is_ascii_digit() || c == '-')
+                })
+        })
+        .collect();
+    ours.sort();
+    let excess = ours.len().saturating_sub(MAX_BACKUPS_PER_FILE);
+    for old in ours.into_iter().take(excess) {
+        let _ = fs::remove_file(old);
+    }
+}
+
+/// Write via a sibling temp file + rename so a crash never leaves a half-written config.
+/// Follows symlinks and keeps the existing file's permissions.
+fn write_atomic(path: &Path, contents: &str) -> Result<(), String> {
+    let dest = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let dir = dest.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = dest
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(".{file_name}.ctxbaton-tmp-{}", std::process::id()));
+
+    let result = (|| {
+        fs::write(&tmp, contents)?;
+        if let Ok(meta) = fs::metadata(&dest) {
+            fs::set_permissions(&tmp, meta.permissions())?;
+        }
+        fs::rename(&tmp, &dest)
+    })();
+    if let Err(e) = result {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write {} failed: {e}", path.display()));
+    }
+    Ok(())
+}
+
+fn requested_url(req: &SyncMcpRequest) -> Option<&str> {
+    req.url.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn requested_command(req: &SyncMcpRequest) -> Option<&str> {
+    req.command
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+/// Upsert one server into a JSON `mcpServers` file. Only the transport fields are touched,
+/// so `env`, `headers` and any other keys on an existing entry survive.
 fn merge_json_mcp_file(
     path: &Path,
     name: &str,
     req: &SyncMcpRequest,
 ) -> Result<Option<String>, String> {
-    let mut backup = None;
-    let mut root: Value = if path.is_file() {
-        let bak_path = PathBuf::from(format!("{}.ctxbaton.bak", path.to_string_lossy()));
-        let _ = fs::copy(path, &bak_path);
-        backup = Some(bak_path.to_string_lossy().to_string());
+    let exists = path.is_file();
+    let raw = if exists {
+        fs::read_to_string(path).map_err(|e| format!("read {} failed: {e}", path.display()))?
+    } else {
+        String::new()
+    };
 
-        let raw = fs::read_to_string(path).map_err(|e| format!("read {} failed: {e}", path.display()))?;
-        serde_json::from_str(&raw).unwrap_or_else(|_| json!({}))
+    let mut root: Value = if raw.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "{} is not valid JSON, left untouched: {e}",
+                path.display()
+            )
+        })?
+    };
+    let obj = root.as_object_mut().ok_or_else(|| {
+        format!(
+            "{} is not a JSON object, left untouched.",
+            path.display()
+        )
+    })?;
+    let servers = obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| Value::Object(Map::new()))
+        .as_object_mut()
+        .ok_or_else(|| {
+            format!(
+                "`mcpServers` in {} is not an object, left untouched.",
+                path.display()
+            )
+        })?;
+
+    let mut cfg = match servers.get(name) {
+        Some(Value::Object(existing)) => existing.clone(),
+        _ => Map::new(),
+    };
+    if let Some(url) = requested_url(req) {
+        // Antigravity names this field `serverUrl`; keep whichever key the entry already uses.
+        let key = if cfg.contains_key("serverUrl") && !cfg.contains_key("url") {
+            "serverUrl"
+        } else {
+            "url"
+        };
+        cfg.insert(key.to_string(), Value::String(url.to_string()));
+        cfg.remove("command");
+        cfg.remove("args");
+    } else if let Some(cmd) = requested_command(req) {
+        cfg.insert("command".to_string(), Value::String(cmd.to_string()));
+        cfg.insert("args".to_string(), json!(req.args));
+        cfg.remove("url");
+        cfg.remove("serverUrl");
+    }
+    servers.insert(name.to_string(), Value::Object(cfg));
+
+    let serialized = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
+    let backup = if exists {
+        Some(backup_beside(path)?)
     } else {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
         }
-        json!({})
+        None
     };
-
-    if !root.is_object() {
-        root = json!({});
-    }
-    let obj = root.as_object_mut().unwrap();
-    let servers = obj
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| Value::Object(Map::new()));
-    if !servers.is_object() {
-        *servers = Value::Object(Map::new());
-    }
-
-    let mut cfg = Map::new();
-    if let Some(url) = req.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        cfg.insert("url".to_string(), Value::String(url.to_string()));
-    } else if let Some(cmd) = req.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        cfg.insert("command".to_string(), Value::String(cmd.to_string()));
-        cfg.insert("args".to_string(), json!(req.args));
-    }
-
-    servers
-        .as_object_mut()
-        .unwrap()
-        .insert(name.to_string(), Value::Object(cfg));
-
-    let serialized = serde_json::to_string_pretty(&root).map_err(|e| e.to_string())?;
-    fs::write(path, format!("{serialized}\n"))
-        .map_err(|e| format!("write {} failed: {e}", path.display()))?;
+    write_atomic(path, &format!("{serialized}\n"))?;
     Ok(backup)
 }
 
+/// Upsert `[mcp_servers.<name>]` in Codex's `config.toml`, editing in place so comments,
+/// formatting and unrelated keys (including the entry's own `env`) are preserved.
 fn upsert_codex_toml_mcp(
     path: &Path,
     name: &str,
     req: &SyncMcpRequest,
 ) -> Result<Option<String>, String> {
-    let mut backup = None;
-    let existing = if path.is_file() {
-        let bak_path = PathBuf::from(format!("{}.ctxbaton.bak", path.to_string_lossy()));
-        let _ = fs::copy(path, &bak_path);
-        backup = Some(bak_path.to_string_lossy().to_string());
-        fs::read_to_string(path).unwrap_or_default()
+    let exists = path.is_file();
+    let raw = if exists {
+        fs::read_to_string(path).map_err(|e| format!("read {} failed: {e}", path.display()))?
+    } else {
+        String::new()
+    };
+    let mut doc: DocumentMut = raw.parse().map_err(|e| {
+        format!(
+            "{} is not valid TOML, left untouched: {e}",
+            path.display()
+        )
+    })?;
+
+    let bad_shape = || {
+        format!(
+            "`mcp_servers` in {} has an unexpected shape, left untouched.",
+            path.display()
+        )
+    };
+    let servers = doc
+        .entry("mcp_servers")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        })
+        .as_table_like_mut()
+        .ok_or_else(bad_shape)?;
+    if servers.get(name).is_none() {
+        servers.insert(name, Item::Table(Table::new()));
+    }
+    let entry = servers
+        .get_mut(name)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(bad_shape)?;
+
+    if let Some(url) = requested_url(req) {
+        entry.insert("url", toml_edit::value(url));
+        entry.remove("command");
+        entry.remove("args");
+    } else if let Some(cmd) = requested_command(req) {
+        entry.insert("command", toml_edit::value(cmd));
+        let mut args = Array::new();
+        for arg in &req.args {
+            args.push(arg.as_str());
+        }
+        entry.insert("args", toml_edit::value(args));
+        entry.remove("url");
+    }
+
+    let backup = if exists {
+        Some(backup_beside(path)?)
     } else {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("create dir failed: {e}"))?;
         }
-        String::new()
+        None
     };
-
-    let section_header = format!("[mcp_servers.\"{name}\"]");
-    let alt_header = format!("[mcp_servers.{name}]");
-    if existing.contains(&section_header) || existing.contains(&alt_header) {
-        return Ok(backup);
-    }
-
-    let mut block = format!("\n{section_header}\n");
-    if let Some(url) = req.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        block.push_str(&format!("url = {}\n", serde_json::to_string(url).unwrap()));
-    } else if let Some(cmd) = req.command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        block.push_str(&format!(
-            "command = {}\n",
-            serde_json::to_string(cmd).unwrap()
-        ));
-        block.push_str(&format!(
-            "args = {}\n",
-            serde_json::to_string(&req.args).unwrap()
-        ));
-    }
-
-    let mut next = existing;
-    if !next.ends_with('\n') && !next.is_empty() {
-        next.push('\n');
-    }
-    next.push_str(&block);
-
-    fs::write(path, next).map_err(|e| format!("write {} failed: {e}", path.display()))?;
+    write_atomic(path, &doc.to_string())?;
     Ok(backup)
 }
 
@@ -592,5 +731,214 @@ mod tests {
             .sources
             .iter()
             .any(|s| s == "claude_desktop"));
+    }
+
+    fn mcp_req(ws: &Path, targets: &[&str]) -> SyncMcpRequest {
+        SyncMcpRequest {
+            workspace_path: ws.to_string_lossy().to_string(),
+            name: "context7".to_string(),
+            command: Some("npx".to_string()),
+            args: vec!["-y".to_string(), "@upstash/context7-mcp".to_string()],
+            url: None,
+            targets: targets.iter().map(|s| s.to_string()).collect(),
+        }
+    }
+
+    fn backups_in(dir: &Path) -> Vec<PathBuf> {
+        let mut v: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.to_string_lossy().ends_with(".bak"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn test_unparseable_config_is_never_overwritten() {
+        let ws = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let broken_json = "{ \"numStartups\": 42, \"mcpServers\": { // trailing\n";
+        let claude = home.path().join(".claude.json");
+        fs::write(&claude, broken_json).unwrap();
+        let err = sync_mcp_server_with_home(&mcp_req(ws.path(), &["claude_code"]), home.path())
+            .unwrap_err();
+        assert!(err.contains("not valid JSON"), "{err}");
+        assert_eq!(fs::read_to_string(&claude).unwrap(), broken_json);
+
+        fs::write(&claude, "[1, 2, 3]\n").unwrap();
+        assert!(
+            sync_mcp_server_with_home(&mcp_req(ws.path(), &["claude_code"]), home.path()).is_err()
+        );
+        assert_eq!(fs::read_to_string(&claude).unwrap(), "[1, 2, 3]\n");
+
+        let broken_toml = "model = \"gpt-5\"\n[mcp_servers.foo\ncommand = 1\n";
+        let codex = home.path().join(".codex").join("config.toml");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::write(&codex, broken_toml).unwrap();
+        let err =
+            sync_mcp_server_with_home(&mcp_req(ws.path(), &["codex"]), home.path()).unwrap_err();
+        assert!(err.contains("not valid TOML"), "{err}");
+        assert_eq!(fs::read_to_string(&codex).unwrap(), broken_toml);
+    }
+
+    #[test]
+    fn test_json_sync_preserves_other_fields_and_key_order() {
+        let ws = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let claude = home.path().join(".claude.json");
+        fs::write(
+            &claude,
+            r#"{
+  "zeta": 1,
+  "mcpServers": {
+    "other": { "command": "uvx", "args": ["x"] },
+    "context7": {
+      "type": "stdio",
+      "command": "old",
+      "args": ["old"],
+      "env": { "CONTEXT7_API_KEY": "secret" }
+    }
+  },
+  "alpha": { "nested": true }
+}
+"#,
+        )
+        .unwrap();
+        let agy = home.path().join(".gemini").join("antigravity").join("mcp_config.json");
+        fs::create_dir_all(agy.parent().unwrap()).unwrap();
+        fs::write(
+            &agy,
+            r#"{ "mcpServers": { "context7": { "serverUrl": "https://old", "headers": { "Authorization": "Bearer t" } } } }"#,
+        )
+        .unwrap();
+
+        sync_mcp_server_with_home(&mcp_req(ws.path(), &["claude_code"]), home.path()).unwrap();
+        let text = fs::read_to_string(&claude).unwrap();
+        let v: Value = serde_json::from_str(&text).unwrap();
+        let entry = &v["mcpServers"]["context7"];
+        assert_eq!(entry["command"], "npx");
+        assert_eq!(entry["args"], json!(["-y", "@upstash/context7-mcp"]));
+        assert_eq!(entry["env"]["CONTEXT7_API_KEY"], "secret");
+        assert_eq!(entry["type"], "stdio");
+        assert_eq!(v["mcpServers"]["other"]["command"], "uvx");
+        assert_eq!(v["alpha"]["nested"], true);
+        // Top-level keys keep the user's order instead of being re-sorted.
+        assert!(text.find("\"zeta\"").unwrap() < text.find("\"mcpServers\"").unwrap());
+        assert!(text.find("\"mcpServers\"").unwrap() < text.find("\"alpha\"").unwrap());
+
+        let mut url_req = mcp_req(ws.path(), &["antigravity"]);
+        url_req.command = None;
+        url_req.args = Vec::new();
+        url_req.url = Some("https://mcp.context7.com/mcp".to_string());
+        sync_mcp_server_with_home(&url_req, home.path()).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&agy).unwrap()).unwrap();
+        let entry = &v["mcpServers"]["context7"];
+        assert_eq!(entry["serverUrl"], "https://mcp.context7.com/mcp");
+        assert!(entry.get("url").is_none());
+        assert_eq!(entry["headers"]["Authorization"], "Bearer t");
+    }
+
+    #[test]
+    fn test_codex_toml_updates_existing_entry_in_place() {
+        let ws = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let codex = home.path().join(".codex").join("config.toml");
+        fs::create_dir_all(codex.parent().unwrap()).unwrap();
+        fs::write(
+            &codex,
+            r#"# my codex config
+model = "gpt-5"   # keep me
+
+[mcp_servers.context7]
+command = "old"
+args = ["old"]
+
+[mcp_servers.context7.env]
+CONTEXT7_API_KEY = "secret"
+
+[projects."/Users/demo/app"]
+trust_level = "trusted"
+"#,
+        )
+        .unwrap();
+
+        sync_mcp_server_with_home(&mcp_req(ws.path(), &["codex"]), home.path()).unwrap();
+        let text = fs::read_to_string(&codex).unwrap();
+        assert!(text.contains("# my codex config"));
+        assert!(text.contains("model = \"gpt-5\"   # keep me"));
+        assert!(text.contains("trust_level = \"trusted\""));
+        assert_eq!(text.matches("[mcp_servers.context7]").count(), 1);
+        let doc: DocumentMut = text.parse().unwrap();
+        let entry = &doc["mcp_servers"]["context7"];
+        assert_eq!(entry["command"].as_str(), Some("npx"));
+        assert_eq!(entry["args"].as_array().unwrap().len(), 2);
+        assert_eq!(entry["env"]["CONTEXT7_API_KEY"].as_str(), Some("secret"));
+
+        // A brand-new server is appended without disturbing the rest.
+        let mut other = mcp_req(ws.path(), &["codex"]);
+        other.name = "my.server".to_string();
+        sync_mcp_server_with_home(&other, home.path()).unwrap();
+        let text = fs::read_to_string(&codex).unwrap();
+        let doc: DocumentMut = text.parse().unwrap();
+        assert_eq!(doc["mcp_servers"]["my.server"]["command"].as_str(), Some("npx"));
+        assert_eq!(doc["mcp_servers"]["context7"]["command"].as_str(), Some("npx"));
+        assert!(!text.contains("[mcp_servers]\n"));
+    }
+
+    #[test]
+    fn test_backups_are_distinct_and_pruned() {
+        let ws = tempdir().unwrap();
+        let home = tempdir().unwrap();
+        let claude = home.path().join(".claude.json");
+        let original = "{\n  \"original\": true\n}\n";
+        fs::write(&claude, original).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&claude, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+
+        let req = mcp_req(ws.path(), &["claude_code"]);
+        let first = sync_mcp_server_with_home(&req, home.path()).unwrap();
+        sync_mcp_server_with_home(&req, home.path()).unwrap();
+        let baks = backups_in(home.path());
+        assert_eq!(baks.len(), 2);
+        // The first backup still holds the pre-sync content after a second sync.
+        assert_eq!(fs::read_to_string(&first.backups[0]).unwrap(), original);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&claude).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        for _ in 0..MAX_BACKUPS_PER_FILE + 2 {
+            sync_mcp_server_with_home(&req, home.path()).unwrap();
+        }
+        assert_eq!(backups_in(home.path()).len(), MAX_BACKUPS_PER_FILE);
+        // No temp files are left behind.
+        assert!(fs::read_dir(home.path())
+            .unwrap()
+            .flatten()
+            .all(|e| !e.file_name().to_string_lossy().contains("ctxbaton-tmp")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_rules_sync_writes_through_symlink() {
+        let ws = tempdir().unwrap();
+        fs::write(ws.path().join("AGENTS.md"), "old").unwrap();
+        std::os::unix::fs::symlink("AGENTS.md", ws.path().join("CLAUDE.md")).unwrap();
+        sync_project_rules(&SyncRulesRequest {
+            workspace_path: ws.path().to_string_lossy().to_string(),
+            content: "new".to_string(),
+            targets: vec!["CLAUDE.md".to_string()],
+        })
+        .unwrap();
+        assert!(fs::symlink_metadata(ws.path().join("CLAUDE.md")).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(ws.path().join("AGENTS.md")).unwrap(), "new");
     }
 }
