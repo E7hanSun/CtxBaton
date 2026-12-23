@@ -13,6 +13,7 @@
     <img src="https://img.shields.io/badge/Rust-Edition%202021-000000?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?logo=apple&logoColor=white" alt="macOS" />
+    <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
   </p>
 </div>
 
@@ -129,3 +130,7 @@ cargo test
 - 三家工具真实存储 Schema 对照：[docs/SCHEMA_COMPARISON.md](./docs/SCHEMA_COMPARISON.md)
 - 新 IDE 适配器开发指南：[docs/CONTRIBUTING_ADAPTER.md](./docs/CONTRIBUTING_ADAPTER.md)
 - Agent 开发协作约定：[AGENTS.md](./AGENTS.md)
+
+## 开源协议
+
+[MIT](./LICENSE)

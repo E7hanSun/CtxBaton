@@ -13,6 +13,7 @@
     <img src="https://img.shields.io/badge/Rust-Edition%202021-000000?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
     <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?logo=apple&logoColor=white" alt="macOS" />
+    <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
   </p>
 </div>
 
@@ -129,3 +130,7 @@ cargo test
 - Local Storage Schema Comparison: [docs/SCHEMA_COMPARISON.md](./docs/SCHEMA_COMPARISON.md)
 - Contributing a New IDE Adapter: [docs/CONTRIBUTING_ADAPTER.md](./docs/CONTRIBUTING_ADAPTER.md)
 - Agent Development Guide: [AGENTS.md](./AGENTS.md)
+
+## License
+
+[MIT](./LICENSE)
