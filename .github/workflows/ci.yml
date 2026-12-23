@@ -51,8 +51,16 @@ jobs:
         run: pnpm build
 
   rust:
-    name: Rust Clippy & Tests (macOS)
-    runs-on: macos-latest
+    name: Rust Clippy & Tests (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS
+            os: macos-latest
+          - label: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -69,6 +77,7 @@ jobs:
           cache: pnpm
 
       - name: Install frontend dependencies & build dist
+        shell: bash
         run: |
           pnpm install --frozen-lockfile
           pnpm build
@@ -79,12 +88,15 @@ jobs:
           components: clippy, rustfmt
 
       - name: Show toolchain
+        shell: bash
         run: |
           rustc -V
           cargo -V
           node -v
           pnpm -v
-          xcodebuild -version
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            xcodebuild -version
+          fi
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2

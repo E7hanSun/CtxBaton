@@ -26,11 +26,25 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  package-macos:
-    name: Unsigned macOS Preview (Apple Silicon)
-    runs-on: macos-latest
-    permissions:
-      contents: write
+  package:
+    name: Unsigned Preview (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon
+            slug: macos-aarch64
+            os: macos-latest
+            bundles: dmg
+            artifact_path: src-tauri/target/release/bundle/dmg/*.dmg
+          - label: Windows x64
+            slug: windows-x64
+            os: windows-latest
+            bundles: nsis
+            artifact_path: src-tauri/target/release/bundle/nsis/*-setup.exe
+    runs-on: ${{ matrix.os }}
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -50,73 +64,95 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Show toolchain
+        shell: bash
         run: |
           rustc -V
           cargo -V
           node -v
           pnpm -v
-          xcodebuild -version
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            xcodebuild -version
+          fi
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
-          key: preview-aarch64
+          key: preview-${{ matrix.slug }}
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
       - name: Read version
         id: version
+        shell: bash
         run: |
           echo "value=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
 
-      - name: Build unsigned macOS DMG
+      - name: Build unsigned bundle (${{ matrix.bundles }})
         env:
           MACOSX_DEPLOYMENT_TARGET: "11.0"
-        run: pnpm tauri build --bundles dmg
+        run: pnpm tauri build --bundles ${{ matrix.bundles }}
 
-      - name: Upload DMG artifact
+      - name: Upload preview artifact
         uses: actions/upload-artifact@v7
         with:
-          name: CtxBaton-${{ steps.version.outputs.value }}-${{ github.sha }}
-          path: src-tauri/target/release/bundle/dmg/*.dmg
+          name: CtxBaton-${{ steps.version.outputs.value }}-${{ matrix.slug }}-${{ github.sha }}
+          path: ${{ matrix.artifact_path }}
           if-no-files-found: error
 
       - name: Explain how to open unsigned build
+        shell: bash
         env:
           VERSION: ${{ steps.version.outputs.value }}
         run: |
           {
-            echo "### CtxBaton ${VERSION} — unsigned preview build"
+            echo "### CtxBaton ${VERSION} — unsigned preview (${{ matrix.label }})"
             echo
-            echo "Download the artifact below, unzip it, and open the \`.dmg\`."
+            echo "Download the artifact below and unzip it to get the installer."
             echo
-            echo "This preview build is ad-hoc signed rather than notarized, so macOS quarantines the download."
-            echo "After dragging **CtxBaton.app** to \`/Applications\`, clear the quarantine flag once:"
-            echo
-            echo '```bash'
-            echo "xattr -dr com.apple.quarantine /Applications/CtxBaton.app"
-            echo '```'
-            echo
-            echo "If macOS says the app is *damaged*, that is the quarantine flag rather than a corrupted download — run the command above."
-            echo
-            echo "Apple Silicon (\`aarch64\`) build. Requires macOS 11 or later."
+            if [ "${{ runner.os }}" = "macOS" ]; then
+              echo "This preview build is ad-hoc signed rather than notarized, so macOS quarantines the download."
+              echo "After dragging **CtxBaton.app** to \`/Applications\`, clear the quarantine flag once:"
+              echo
+              echo '```bash'
+              echo "xattr -dr com.apple.quarantine /Applications/CtxBaton.app"
+              echo '```'
+              echo
+              echo "If macOS says the app is *damaged*, that is the quarantine flag rather than a corrupted download — run the command above."
+            else
+              echo "This preview build is unsigned, so Windows SmartScreen may show a warning — click **More info -> Run anyway**."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Rolling `preview` prerelease on main only:
-      # - Never touches `v*` releases or the `Latest` badge / OTA `latest.json`
-      # - Refreshed in place so watchers are not spammed on every merge
-      - name: Publish rolling preview release
-        if: github.repository == 'E7hanSun/CtxBaton' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+  # Rolling `preview` prerelease on main only:
+  # - Runs after both macOS & Windows builds succeed so assets never overwrite each other
+  # - Never touches `v*` releases or the `Latest` badge / OTA `latest.json`
+  # - Refreshed in place so watchers are not spammed on every merge
+  publish-preview:
+    name: Publish Rolling Preview Release
+    needs: package
+    if: github.repository == 'E7hanSun/CtxBaton' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built installers
+        uses: actions/download-artifact@v8
+        with:
+          path: preview-assets
+          merge-multiple: true
+
+      - name: Refresh rolling preview prerelease
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          VERSION: ${{ steps.version.outputs.value }}
+          VERSION: ${{ needs.package.outputs.version }}
         run: |
           set -euo pipefail
           TAG="preview"
-          DMG="$(ls src-tauri/target/release/bundle/dmg/*.dmg | head -n 1)"
           SHORT_SHA="${GITHUB_SHA:0:7}"
+
+          ls -lh preview-assets
 
           node -e '
             const fs = require("node:fs");
@@ -124,8 +160,9 @@ jobs:
             const lines = [
               `Built from \`main\` at \`${sha}\`.`,
               "",
-              "This is a rolling preview build of unreleased `main` for trying new changes without compiling locally.",
-              "It is ad-hoc signed rather than notarized, so macOS quarantines the download.",
+              "This is a rolling preview build of unreleased `main` (macOS Apple Silicon + Windows x64) for trying new changes without compiling locally.",
+              "",
+              "### macOS (ad-hoc signed)",
               "After dragging **CtxBaton.app** to `/Applications`, clear the quarantine flag once:",
               "",
               "```bash",
@@ -134,7 +171,10 @@ jobs:
               "",
               "If macOS says the app is *damaged*, that is the quarantine flag rather than a corrupted download — run the command above.",
               "",
-              "For versioned releases with Apple Silicon + Intel builds and in-app OTA updates, use the **Latest** release instead.",
+              "### Windows (unsigned)",
+              "Run `*-setup.exe`. If Windows SmartScreen appears, click **More info -> Run anyway**.",
+              "",
+              "For versioned releases with Intel + Apple Silicon macOS, Windows installers, SHA256 checksums, and in-app OTA updates, use the **Latest** release instead.",
             ];
             fs.writeFileSync("preview-notes.md", lines.join("\n") + "\n");
           '
@@ -149,9 +189,9 @@ jobs:
             gh release edit "$TAG" -R "${{ github.repository }}" --prerelease \
               --title "Preview — ${VERSION} (${SHORT_SHA})" \
               --notes-file preview-notes.md >/dev/null
-            gh release upload "$TAG" "$DMG" -R "${{ github.repository }}"
+            gh release upload "$TAG" preview-assets/* -R "${{ github.repository }}"
           else
-            gh release create "$TAG" "$DMG" -R "${{ github.repository }}" \
+            gh release create "$TAG" preview-assets/* -R "${{ github.repository }}" \
               --prerelease \
               --target "${GITHUB_SHA}" \
               --title "Preview — ${VERSION} (${SHORT_SHA})" \

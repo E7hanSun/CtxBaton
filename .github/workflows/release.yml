@@ -1,4 +1,4 @@
-name: Release macOS
+name: Release
 
 on:
   push:
@@ -38,18 +38,23 @@ jobs:
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
 
-  build-macos:
-    name: Build macOS (${{ matrix.arch }})
+  build:
+    name: Build (${{ matrix.label }})
     needs: verify
-    runs-on: macos-latest
+    runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - arch: Apple Silicon (arm64)
+          - label: macOS Apple Silicon (arm64)
+            os: macos-latest
             target: aarch64-apple-darwin
-          - arch: Intel (x64)
+          - label: macOS Intel (x64)
+            os: macos-latest
             target: x86_64-apple-darwin
+          - label: Windows (x64)
+            os: windows-latest
+            target: x86_64-pc-windows-msvc
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -74,12 +79,15 @@ jobs:
           targets: ${{ matrix.target }}
 
       - name: Show toolchain
+        shell: bash
         run: |
           rustc -V
           cargo -V
           node -v
           pnpm -v
-          xcodebuild -version
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            xcodebuild -version
+          fi
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -89,6 +97,7 @@ jobs:
 
       - name: Determine updater build args
         id: updater_cfg
+        shell: bash
         env:
           HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
@@ -118,12 +127,9 @@ jobs:
           releaseBody: |
             ## CtxBaton ${{ needs.verify.outputs.tag }}
 
-            Download the macOS installer matching your chip (`aarch64` for Apple Silicon M1–M4, `x64` for Intel) and drag **CtxBaton.app** into `/Applications`.
-            Existing installations can update in-app via **Settings → Software Update (OTA)** or the menu bar tray.
-
-            > Note: If the build is unsigned (ad-hoc), macOS quarantines the download. After dragging **CtxBaton.app** to `/Applications`, clear the quarantine flag once:
-            > `xattr -dr com.apple.quarantine /Applications/CtxBaton.app`
-            > If macOS says the app is *damaged*, that is the quarantine flag rather than a corrupted download — run the command above.
+            - **macOS**: Download the `.dmg` matching your chip (`aarch64` for Apple Silicon M1–M4, `x64` for Intel) and drag **CtxBaton.app** into `/Applications`.
+            - **Windows**: Download and run the `*-setup.exe` (NSIS) or `.msi` installer.
+            - Existing installations can update in-app via **Settings → Software Update (OTA)** or the tray menu.
           releaseDraft: true
           prerelease: false
           retryAttempts: 3
@@ -131,7 +137,7 @@ jobs:
 
   finalize:
     name: Generate Checksums & Release Notes
-    needs: [verify, build-macos]
+    needs: [verify, build]
     runs-on: ubuntu-latest
     steps:
       - name: Download release artifacts & compute SHA256SUMS.txt
@@ -144,6 +150,8 @@ jobs:
             -R "${{ github.repository }}" \
             --pattern "*.dmg" \
             --pattern "*.app.tar.gz" \
+            --pattern "*.exe" \
+            --pattern "*.msi" \
             --dir release-assets
           (
             cd release-assets
@@ -171,19 +179,25 @@ jobs:
             const parts = [
               `## CtxBaton ${tag}`,
               "",
-              "Download the macOS installer matching your chip (`aarch64` for Apple Silicon M1-M4, `x64` for Intel) and drag **CtxBaton.app** into `/Applications`.",
-              "Existing installations can update in-app via **Settings -> Software Update (OTA)** or the menu bar tray.",
+              "### Downloads",
+              "- **macOS (Apple Silicon M1-M4)**: `CtxBaton_*_aarch64.dmg`",
+              "- **macOS (Intel)**: `CtxBaton_*_x64.dmg`",
+              "- **Windows (x64)**: `CtxBaton_*_x64-setup.exe` or `.msi`",
               "",
-              "Verify integrity with `SHA256SUMS.txt`:",
+              "Existing installations can update in-app via **Settings -> Software Update (OTA)** or the tray menu.",
+              "",
+              "### Integrity Verification",
               "```bash",
               "shasum -a 256 -c SHA256SUMS.txt --ignore-missing",
               "```",
               "",
-              "> Note: This build is ad-hoc signed rather than notarized, so macOS quarantines the download. After dragging **CtxBaton.app** to `/Applications`, clear the quarantine flag once:",
-              "> ```bash",
-              "> xattr -dr com.apple.quarantine /Applications/CtxBaton.app",
-              "> ```",
-              "> If macOS says the app is *damaged*, that is the quarantine flag rather than a corrupted download — run the command above.",
+              "### Unsigned Build Notes",
+              "- **macOS**: Ad-hoc signed builds are quarantined by Gatekeeper. After dragging **CtxBaton.app** to `/Applications`, clear the quarantine flag once:",
+              "  ```bash",
+              "  xattr -dr com.apple.quarantine /Applications/CtxBaton.app",
+              "  ```",
+              "  If macOS says the app is *damaged*, that is the quarantine flag rather than a corrupted download.",
+              "- **Windows**: If SmartScreen prompts on first launch, click **More info -> Run anyway**.",
             ];
             if (autoNotes) {
               parts.push("", "---", "", autoNotes);

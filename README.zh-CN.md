@@ -12,7 +12,7 @@
     <img src="https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2" />
     <img src="https://img.shields.io/badge/Rust-Edition%202021-000000?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
-    <img src="https://img.shields.io/badge/macOS-Apple%20Silicon-111111?logo=apple&logoColor=white" alt="macOS" />
+    <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-111111" alt="macOS & Windows" />
     <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
   </p>
 </div>
@@ -77,9 +77,9 @@ flowchart LR
 
 ### 环境要求
 
-- **macOS**（Apple Silicon 已完整验证）
+- **macOS**（Apple Silicon / Intel）或 **Windows 10/11**（x64）
 - **Node.js** >= 20 & **pnpm** >= 9
-- **Rust** >= 1.80（通过 `rustup` 安装） & Xcode Command Line Tools
+- **Rust** >= 1.80（通过 `rustup` 安装）及对应平台构建工具（macOS Xcode CLT / Windows MSVC Build Tools）
 
 ### 本地开发
 
@@ -90,17 +90,15 @@ pnpm install
 pnpm tauri dev
 ```
 
-### 打包原生 `.app` 与 `.dmg`
+### 打包原生安装包
 
 ```bash
 pnpm tauri build
 ```
 
 构建产物位于：
-- 应用包：`src-tauri/target/release/bundle/macos/CtxBaton.app`
-- 安装镜像：`src-tauri/target/release/bundle/dmg/CtxBaton_*.dmg`
-
-直接将 `CtxBaton.app` 拖入 `/Applications` 即可脱离开发环境常驻使用。
+- **macOS**：`src-tauri/target/release/bundle/macos/CtxBaton.app` 与 `src-tauri/target/release/bundle/dmg/CtxBaton_*.dmg`
+- **Windows**：`src-tauri/target/release/bundle/nsis/CtxBaton_*_x64-setup.exe` 与 `src-tauri/target/release/bundle/msi/CtxBaton_*_x64_*.msi`
 
 ### 运行检查与测试
 
