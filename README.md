@@ -78,7 +78,7 @@ flowchart LR
 
 ### Download Prebuilt Installers
 
-Download the latest release from [GitHub Releases](https://github.com/E7hanSun/CtxBaton/releases/latest) (or try rolling `main` builds from [Preview](https://github.com/E7hanSun/CtxBaton/releases/tag/preview)):
+Download the latest release from [GitHub Releases](https://github.com/E7hanSun/CtxBaton/releases/latest):
 
 - **macOS (Apple Silicon / Intel)**: Download the `.dmg` matching your chip and drag **CtxBaton.app** into `/Applications`.
   - If macOS quarantines the unsigned build, clear the flag once: `xattr -dr com.apple.quarantine /Applications/CtxBaton.app`
