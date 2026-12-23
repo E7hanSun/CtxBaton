@@ -18,6 +18,11 @@ pub enum DbError {
 
 pub const SCRATCHPAD_WORKSPACE_ID: &str = "__scratchpad__";
 
+/// Private-use sentinels wrapping matched terms in search snippets. The frontend splits on
+/// them and renders highlights as elements, so indexed session text is never parsed as HTML.
+pub const SNIPPET_MARK_OPEN: char = '\u{E000}';
+pub const SNIPPET_MARK_CLOSE: char = '\u{E001}';
+
 /// Classify a raw workspace/cwd path into either a canonical project path or the
 /// shared `__scratchpad__` bucket for ephemeral Codex/temp/root directories.
 pub fn classify_workspace_group(raw_path: &str) -> String {
@@ -539,13 +544,13 @@ impl IndexDb {
             return Ok(Vec::new());
         }
 
-        let mut sql = String::from(
+        let mut sql = format!(
             r#"
             SELECT s.id, s.native_id, s.source_tool, s.workspace_path, s.git_branch,
                    s.title, s.preview, s.model, s.created_at, s.updated_at,
                    s.token_estimate, s.message_count, s.parent_session_id, s.is_archived,
                    s.source_path, s.source_mtime_ms, s.source_size_bytes,
-                   snippet(sessions_fts, 4, '<mark>', '</mark>', '…', 24) AS snip,
+                   snippet(sessions_fts, 4, '{SNIPPET_MARK_OPEN}', '{SNIPPET_MARK_CLOSE}', '…', 24) AS snip,
                    bm25(sessions_fts, 5.0, 2.0, 2.0, 1.0) AS rank
             FROM sessions_fts
             JOIN sessions s ON s.id = sessions_fts.session_id
@@ -688,7 +693,9 @@ mod tests {
         let hits = db.search_sessions("oauth_refresh.rs", None, 10).unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].session.native_id, "a1");
-        assert!(hits[0].snippet.contains("<mark>"));
+        assert!(hits[0].snippet.contains(SNIPPET_MARK_OPEN));
+        assert!(hits[0].snippet.contains(SNIPPET_MARK_CLOSE));
+        assert!(!hits[0].snippet.contains("<mark>"));
 
         let workspaces = db.list_workspaces().unwrap();
         assert_eq!(workspaces.len(), 2);

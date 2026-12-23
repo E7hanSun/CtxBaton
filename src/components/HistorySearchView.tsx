@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { api } from "../lib/api";
+import { renderSnippet } from "../lib/snippet";
 import { useI18n } from "../i18n";
 import { IdeBrandIcon } from "./BrandIcons";
 import {
@@ -251,10 +252,9 @@ export function HistorySearchView({
                     </span>
                   </div>
                   {snippet ? (
-                    <div
-                      className="cb-snippet mt-0.5 text-[11.5px] text-[var(--label-2)] line-clamp-2"
-                      dangerouslySetInnerHTML={{ __html: snippet }}
-                    />
+                    <div className="cb-snippet mt-0.5 text-[11.5px] text-[var(--label-2)] line-clamp-2">
+                      {renderSnippet(snippet)}
+                    </div>
                   ) : (
                     <div className="mt-0.5 text-[11px] font-mono text-[var(--label-3)] truncate">
                       {basename(session.workspace_path, t("scratchpad"), t("noWorkspace"))}
