@@ -174,10 +174,8 @@ export function RelayFlowView({
     setLaunchResult(null);
     setRawResult(null);
     try {
-      const defaultTarget: HandoffTarget =
-        activeSession.source_tool === "claude_code" ? "codex" : "claude_code";
       const res = await api.generateHandoff(activeSession.id, {
-        target: defaultTarget,
+        target: "generic",
         include_git_snapshot: includeGit,
         include_artifacts: includeArtifacts,
         max_recent_turns: 12,
@@ -194,11 +192,14 @@ export function RelayFlowView({
     }
   };
 
-  // Auto-generate draft whenever selection or toggles change
+  // Auto-generate draft whenever selection, toggles, or custom next-step change
   useEffect(() => {
-    generateDraft(false);
+    const timer = setTimeout(() => {
+      generateDraft(false);
+    }, customNextStep.trim() ? 300 : 0);
+    return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeSession?.id, includeGit, includeArtifacts]);
+  }, [activeSession?.id, includeGit, includeArtifacts, customNextStep]);
 
   const handleCopy = async () => {
     await navigator.clipboard.writeText(editableMarkdown);
@@ -569,19 +570,15 @@ export function RelayFlowView({
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {savedPath && (
-                <span className="text-[var(--green)] text-[11px] mr-1">
-                  {t("saved")}
-                </span>
-              )}
+            <div className="flex items-center gap-1.5 min-w-0">
               {activeSession?.workspace_path && (
                 <button
                   onClick={handleExportFile}
+                  title={`${activeSession.workspace_path}/.ctxbaton/handoff.md`}
                   className="inline-flex items-center gap-1 rounded-[7px] border border-[var(--separator)] bg-[var(--bg-2)] px-2.5 py-1 text-[11.5px] font-medium text-[var(--label)] hover:bg-[var(--bg-hover)]"
                 >
                   <FileDown className="h-3 w-3" />
-                  .handoff.md
+                  .ctxbaton/handoff.md
                 </button>
               )}
               <button
@@ -603,6 +600,12 @@ export function RelayFlowView({
               </button>
             </div>
           </div>
+
+          {savedPath && (
+            <div className="rounded-[8px] border border-[var(--green)]/30 bg-[var(--green)]/10 px-2.5 py-1.5 font-mono text-[11px] text-[var(--green)] truncate select-all">
+              {t("saved")} · {savedPath}
+            </div>
+          )}
         </div>
       </section>
 

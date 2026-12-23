@@ -21,7 +21,7 @@ use crate::handoff::settings::{
     AntigravityLaunchMode, AppSettings, ClaudeLaunchMode, CodexLaunchMode, LauncherSettings,
     TerminalPreference,
 };
-use crate::handoff::{write_handoff_file, HandoffTarget};
+use crate::handoff::{stamp_handoff_target, write_handoff_file, HandoffTarget};
 use crate::ucf::SourceTool;
 
 #[derive(Debug, Clone, Serialize)]
@@ -533,6 +533,32 @@ fn sanitize_slug(title: &str) -> String {
     }
 }
 
+/// Strip repeated handoff prefixes (`交接：`, `Handoff:`) so multi-hop round-trip
+/// handoffs never stack into `交接：交接：...`.
+fn strip_handoff_prefix(title: &str) -> String {
+    let mut cur = title.trim();
+    while let Some(rest) = cur
+        .strip_prefix("交接：")
+        .or_else(|| cur.strip_prefix("交接:"))
+        .or_else(|| cur.strip_prefix("Handoff:"))
+        .or_else(|| cur.strip_prefix("Handoff："))
+    {
+        cur = rest.trim();
+    }
+    cur.to_string()
+}
+
+fn paste_shortcut_hint() -> &'static str {
+    #[cfg(target_os = "macos")]
+    {
+        "⌘V"
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        "Ctrl+V"
+    }
+}
+
 pub async fn launch_handoff(
     app: Option<&AppHandle>,
     target: HandoffTarget,
@@ -547,6 +573,8 @@ pub async fn launch_handoff(
         target,
         "Writing .ctxbaton/handoff.md & resolving target workspace…",
     );
+    let stamped_markdown = stamp_handoff_target(markdown, target);
+    let markdown = stamped_markdown.as_str();
     let resolved_cwd = resolve_target_cwd(target, workspace_path, title);
     let handoff_file = match resolved_cwd.as_deref() {
         Some(ws) => Some(write_handoff_file(ws, markdown)?),
@@ -570,7 +598,10 @@ pub async fn launch_handoff(
                     "Opening Claude Desktop App (Code)…",
                 );
                 open_claude_desktop_app()?;
-                let msg = "已打开 Claude，交接包已复制。".to_string();
+                let msg = format!(
+                    "已打开 Claude，交接包已复制（按 {} 粘贴即可继续）。",
+                    paste_shortcut_hint()
+                );
                 emit_progress(app, "done", target, msg.clone());
                 return Ok(LaunchResult {
                     launched: true,
@@ -610,8 +641,14 @@ pub async fn launch_handoff(
 
             if use_desktop {
                 let _ = copy_to_clipboard(markdown);
+                let clean_title = strip_handoff_prefix(title);
+                let title_line = if clean_title.is_empty() {
+                    "交接任务".to_string()
+                } else {
+                    format!("交接：{clean_title}")
+                };
                 let seed_prompt = format!(
-                    "以下是通过 CtxBaton 交接过来的上下文。请完整记住下面的背景、已完成工作与卡点，并用 2-3 句话简短确认你已接手且准备就绪（暂不要修改文件或执行命令，等待我的下一步指示）：\n\n{markdown}"
+                    "{title_line}\n\n以下是通过 CtxBaton 交接过来的上下文。请完整记住下面的背景、已完成工作与卡点，并用 2-3 句话简短确认你已接手且准备就绪（暂不要修改文件或执行命令，等待我的下一步指示）：\n\n{markdown}"
                 );
                 let ws_owned = resolved_cwd.clone();
                 let bin_clone = codex_bin.clone();
@@ -679,20 +716,21 @@ pub async fn launch_handoff(
                 }
             }
 
+            let _ = copy_to_clipboard(markdown);
             emit_progress(app, "seeding", target, "Preparing Codex CLI command…");
             let prompt = if handoff_file.is_some() {
-                "Please read .ctxbaton/handoff.md first and continue from Section 5 (Next Steps)."
+                "请先阅读 .ctxbaton/handoff.md 中的交接上下文，简短确认你已接手并等待我的下一条指令（暂不要修改文件）。"
             } else {
-                "Continue the task from the handoff brief."
+                "请继续此交接任务（交接包已复制到剪贴板）。"
             };
             emit_progress(app, "opening", target, "Opening terminal for Codex CLI…");
             open_in_terminal(resolved_cwd.as_deref(), &codex_bin, &[prompt], settings.terminal)?;
-            emit_progress(app, "done", target, "OpenAI Codex CLI launched.");
+            let msg = "已在终端启动 OpenAI Codex CLI。".to_string();
+            emit_progress(app, "done", target, msg.clone());
             Ok(LaunchResult {
                 launched: true,
                 method: "terminal_cli".to_string(),
-                message: "Opened terminal and started OpenAI Codex CLI with handoff context."
-                    .to_string(),
+                message: msg,
                 handoff_file,
                 conversation_id: None,
             })
@@ -711,10 +749,22 @@ pub async fn launch_handoff(
                     target,
                     "Starting official Antigravity CLI (`agy`) session…",
                 );
-                let prompt = if handoff_file.is_some() {
-                    "请先阅读 .ctxbaton/handoff.md 中的交接上下文，简短确认你已接手并等待我的下一条指令（暂不要修改文件）。"
+                // Always write a handoff file when launching `agy` so we never stuff
+                // multi-line Markdown into AppleScript / PowerShell command arguments.
+                let cli_handoff_file = if let Some(ref f) = handoff_file {
+                    Some(f.clone())
                 } else {
-                    markdown
+                    dirs::home_dir()
+                        .and_then(|h| write_handoff_file(&h.to_string_lossy(), markdown).ok())
+                };
+                let prompt = if handoff_file.is_some() {
+                    "请先阅读 .ctxbaton/handoff.md 中的交接上下文，简短确认你已接手并等待我的下一条指令（暂不要修改文件）。".to_string()
+                } else if let Some(ref path) = cli_handoff_file {
+                    format!(
+                        "请先阅读 {path} 中的交接上下文，简短确认你已接手并等待我的下一条指令（暂不要修改文件）。"
+                    )
+                } else {
+                    "请继续此交接任务（交接包已复制到剪贴板）。".to_string()
                 };
                 let mut args: Vec<&str> = Vec::new();
                 if let Some(ws) = real_ws {
@@ -722,7 +772,7 @@ pub async fn launch_handoff(
                     args.push(ws);
                 }
                 args.push("-i");
-                args.push(prompt);
+                args.push(&prompt);
 
                 emit_progress(
                     app,
@@ -737,7 +787,7 @@ pub async fn launch_handoff(
                         launched: true,
                         method: "antigravity_cli".to_string(),
                         message: msg,
-                        handoff_file,
+                        handoff_file: cli_handoff_file,
                         conversation_id: None,
                     });
                 }
@@ -787,7 +837,10 @@ pub async fn launch_handoff(
             // 2. Directly open & focus Antigravity Desktop App (no terminal popup)
             emit_progress(app, "opening", target, "Focusing Antigravity Desktop…");
             open_antigravity_app(real_ws)?;
-            let msg = "已打开 Antigravity，交接包已复制。".to_string();
+            let msg = format!(
+                "已打开 Antigravity，交接包已复制（按 {} 粘贴即可继续）。",
+                paste_shortcut_hint()
+            );
             emit_progress(app, "done", target, msg.clone());
             Ok(LaunchResult {
                 launched: true,
@@ -837,15 +890,25 @@ async fn create_antigravity_conversation(
         .build()
         .map_err(|e| e.to_string())?;
 
+    let clean_title = strip_handoff_prefix(title);
+    let display_title = if clean_title.is_empty() {
+        "Handoff".to_string()
+    } else {
+        format!("Handoff: {clean_title}")
+    };
+    let wrapped_prompt = format!(
+        "以下是通过 CtxBaton 交接过来的上下文。请完整记住下面的背景、已完成工作与卡点，并用 2-3 句话简短确认你已接手且准备就绪（暂不要修改文件或执行命令，等待我的下一步指示）：\n\n{markdown}"
+    );
+
     let resp = client
         .post(&url)
         .header("Content-Type", "application/json")
         .header("Connect-Protocol-Version", "1")
         .header("x-antigravity-csrf-token", csrf_token)
         .json(&json!({
-            "title": format!("Handoff: {title}"),
+            "title": display_title,
             "tags": ["ctxbaton-handoff"],
-            "prompt": [{ "text": markdown }]
+            "prompt": [{ "text": wrapped_prompt }]
         }))
         .send()
         .await
@@ -925,7 +988,9 @@ fn hide_windows_console(cmd: &mut Command) {
 
 #[cfg(target_os = "macos")]
 fn applescript_escape(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
+    s.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace(['\r', '\n'], " ")
 }
 
 fn open_in_terminal(
@@ -1342,5 +1407,24 @@ mod tests {
             .unwrap();
         assert!(claude.enabled);
         assert_eq!(claude.session_count, 5);
+    }
+
+    #[test]
+    fn test_stamp_handoff_target_rewrites_header() {
+        let from_draft = "# Context Handoff (from Google Antigravity)\n\n## 0. Session Metadata";
+        let stamped = stamp_handoff_target(from_draft, HandoffTarget::Codex);
+        assert!(stamped.starts_with("# Context Handoff (Google Antigravity → OpenAI Codex)\n"));
+
+        let legacy_draft =
+            "# Context Handoff (Google Antigravity → Claude Code)\n\n## 0. Session Metadata";
+        let restamped = stamp_handoff_target(legacy_draft, HandoffTarget::Codex);
+        assert!(restamped.starts_with("# Context Handoff (Google Antigravity → OpenAI Codex)\n"));
+    }
+
+    #[test]
+    fn test_strip_handoff_prefix_prevents_roundtrip_stacking() {
+        assert_eq!(strip_handoff_prefix("交接：交接：清理磁盘空间"), "清理磁盘空间");
+        assert_eq!(strip_handoff_prefix("Handoff: 交接：Fix auth"), "Fix auth");
+        assert_eq!(strip_handoff_prefix("Normal title"), "Normal title");
     }
 }

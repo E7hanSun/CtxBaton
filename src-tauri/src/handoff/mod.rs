@@ -146,11 +146,18 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
     };
 
     let mut md = String::new();
-    md.push_str(&format!(
-        "# Context Handoff ({} → {})\n\n",
-        session.source_tool.display_name(),
-        opts.target.display_name()
-    ));
+    if opts.target == HandoffTarget::Generic {
+        md.push_str(&format!(
+            "# Context Handoff (from {})\n\n",
+            session.source_tool.display_name()
+        ));
+    } else {
+        md.push_str(&format!(
+            "# Context Handoff ({} → {})\n\n",
+            session.source_tool.display_name(),
+            opts.target.display_name()
+        ));
+    }
 
     // Metadata header
     md.push_str("## 0. Session Metadata\n");
@@ -219,15 +226,21 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
             match &ev.tool_kind {
                 Some(ToolKind::EditFile) => {
                     if let Some(inp) = &ev.tool_input {
-                        let clean = extract_clean_tool_arg(inp, &["Path", "path", "file", "file_path", "TargetFile"]);
-                        edited_targets.insert(truncate_utf8(&clean, 120));
+                        for p in extract_edited_paths(inp) {
+                            edited_targets.insert(truncate_utf8(&p, 120));
+                        }
                     }
                 }
                 Some(ToolKind::RunCommand) => {
                     if let Some(inp) = &ev.tool_input {
                         let clean = extract_clean_tool_arg(inp, &["CommandLine", "command", "cmd"]);
-                        let short = truncate_utf8(&clean, 140).replace('\n', " ");
-                        if commands_seen.insert(short.clone()) {
+                        let short = truncate_utf8(&clean, 140)
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim()
+                            .to_string();
+                        if !short.is_empty() && commands_seen.insert(short.clone()) {
                             commands_run.push(short);
                         }
                     }
@@ -242,14 +255,14 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
         if !edited_targets.is_empty() {
             md.push_str("**Files modified**:\n");
             for t in edited_targets.iter().take(12) {
-                md.push_str(&format!("- `{t}`\n"));
+                md.push_str(&format!("- {}\n", format_inline_code(t)));
             }
             md.push('\n');
         }
         if !commands_run.is_empty() {
             md.push_str("**Key commands executed**:\n");
             for cmd in commands_run.iter().rev().take(6).rev() {
-                md.push_str(&format!("- `{cmd}`\n"));
+                md.push_str(&format!("- {}\n", format_inline_code(cmd)));
             }
             md.push('\n');
         }
@@ -268,8 +281,7 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
         md.push('\n');
     }
 
-    // 4. Current Blockers / Errors & Live Repo Snapshot
-    md.push_str("## 4. Current State & Blockers\n");
+    // 4. Current Blockers / Errors & Live Repo Snapshot (omit empty section when neither exists)
     let errors: Vec<_> = detail
         .events
         .iter()
@@ -277,31 +289,34 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
         .rev()
         .take(3)
         .collect();
-    if !errors.is_empty() {
-        md.push_str("**Recent Errors**:\n");
-        for err in errors.into_iter().rev() {
-            md.push_str(&format!(
-                "```text\n{}\n```\n",
-                truncate_utf8(&err.content, 600)
-            ));
+    if !errors.is_empty() || repo_snapshot.is_some() {
+        md.push_str("## 4. Current State & Blockers\n");
+        if !errors.is_empty() {
+            md.push_str("**Recent Errors**:\n");
+            for err in errors.into_iter().rev() {
+                md.push_str(&format!(
+                    "```text\n{}\n```\n",
+                    truncate_utf8(&err.content, 600)
+                ));
+            }
         }
-    }
 
-    if let Some(snap) = &repo_snapshot {
-        if !snap.git_status.is_empty() {
-            md.push_str("**Uncommitted `git status --short`**:\n```text\n");
-            md.push_str(&snap.git_status);
-            md.push_str("\n```\n");
-        } else {
-            md.push_str("- Working tree is clean.\n");
+        if let Some(snap) = &repo_snapshot {
+            if !snap.git_status.is_empty() {
+                md.push_str("**Uncommitted `git status --short`**:\n```text\n");
+                md.push_str(&snap.git_status);
+                md.push_str("\n```\n");
+            } else {
+                md.push_str("- Working tree is clean.\n");
+            }
+            if !snap.git_diff_stat.is_empty() {
+                md.push_str("**`git diff --stat`**:\n```text\n");
+                md.push_str(&snap.git_diff_stat);
+                md.push_str("\n```\n");
+            }
         }
-        if !snap.git_diff_stat.is_empty() {
-            md.push_str("**`git diff --stat`**:\n```text\n");
-            md.push_str(&snap.git_diff_stat);
-            md.push_str("\n```\n");
-        }
+        md.push('\n');
     }
-    md.push('\n');
 
     // 5. Next Step Instructions
     md.push_str("## 5. Next Steps for Incoming Agent\n");
@@ -385,13 +400,152 @@ pub fn write_handoff_file(workspace_path: &str, markdown: &str) -> Result<String
     Ok(file_path.to_string_lossy().to_string())
 }
 
+/// Stamp the actual handoff target into the `# Context Handoff (...)` header
+/// so drafts generated before target selection always reflect the chosen destination.
+pub fn stamp_handoff_target(markdown: &str, target: HandoffTarget) -> String {
+    if target == HandoffTarget::Generic {
+        return markdown.to_string();
+    }
+    let Some((first_line, rest)) = markdown.split_once('\n') else {
+        return rewrite_handoff_header_line(markdown, target);
+    };
+    let updated = rewrite_handoff_header_line(first_line, target);
+    format!("{updated}\n{rest}")
+}
+
+fn rewrite_handoff_header_line(line: &str, target: HandoffTarget) -> String {
+    let trimmed = line.trim();
+    let Some(inner) = trimmed
+        .strip_prefix("# Context Handoff (")
+        .and_then(|s| s.strip_suffix(')'))
+    else {
+        return line.to_string();
+    };
+    let source = if let Some(src) = inner.strip_prefix("from ") {
+        src.trim()
+    } else if let Some((src, _)) = inner.split_once(" → ") {
+        src.trim()
+    } else if let Some((src, _)) = inner.split_once(" -> ") {
+        src.trim()
+    } else {
+        return line.to_string();
+    };
+    format!("# Context Handoff ({source} → {})", target.display_name())
+}
+
+fn extract_edited_paths(raw: &str) -> Vec<String> {
+    // Handle Codex `apply_patch` unified patch payloads (`*** Update File: path`)
+    let mut patch_files = Vec::new();
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
+            if let Some(rest) = trimmed.strip_prefix(prefix) {
+                let p = rest.trim();
+                if !p.is_empty() {
+                    patch_files.push(p.to_string());
+                }
+            }
+        }
+    }
+    if !patch_files.is_empty() {
+        return patch_files;
+    }
+
+    let single = extract_clean_tool_arg(raw, &["Path", "path", "file", "file_path", "TargetFile"]);
+    if single.is_empty() || single.starts_with('{') {
+        Vec::new()
+    } else {
+        vec![single]
+    }
+}
+
+fn format_inline_code(s: &str) -> String {
+    if !s.contains('`') {
+        return format!("`{s}`");
+    }
+    let padded = if s.starts_with('`') || s.ends_with('`') {
+        format!(" {s} ")
+    } else {
+        s.to_string()
+    };
+    format!("``{padded}``")
+}
+
+fn unwrap_json_string(s: &str) -> String {
+    let trimmed = s.trim();
+    if trimmed.starts_with('"')
+        && trimmed.ends_with('"')
+        && let Ok(inner) = serde_json::from_str::<String>(trimmed)
+    {
+        return inner.trim().to_string();
+    }
+    trimmed.trim_matches('"').to_string()
+}
+
 fn extract_clean_tool_arg(raw: &str, keys: &[&str]) -> String {
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
         for k in keys {
             if let Some(s) = v.get(*k).and_then(|val| val.as_str()) {
-                return s.trim().trim_matches('"').to_string();
+                return unwrap_json_string(s);
             }
         }
     }
+
+    // Fallback for truncated JSON payloads (e.g. `{"CommandLine": "..."\n…[truncated]`)
+    for k in keys {
+        let key_token = format!("\"{k}\"");
+        if let Some(key_pos) = raw.find(&key_token) {
+            let after_key = raw[key_pos + key_token.len()..].trim_start();
+            let Some(after_colon) = after_key.strip_prefix(':') else {
+                continue;
+            };
+            let Some(after_quote) = after_colon.trim_start().strip_prefix('"') else {
+                continue;
+            };
+            let mut buf = String::new();
+            let mut chars = after_quote.chars();
+            while let Some(c) = chars.next() {
+                if c == '\\' {
+                    match chars.next() {
+                        Some('n') => buf.push('\n'),
+                        Some('t') => buf.push('\t'),
+                        Some('"') => buf.push('"'),
+                        Some('\\') => buf.push('\\'),
+                        Some(other) => buf.push(other),
+                        None => break,
+                    }
+                } else if c == '"' {
+                    break;
+                } else {
+                    buf.push(c);
+                }
+            }
+            let cleaned = unwrap_json_string(&buf);
+            if !cleaned.is_empty() {
+                return cleaned;
+            }
+        }
+    }
+
     raw.trim().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_extract_clean_tool_arg_handles_truncated_and_double_encoded_json() {
+        let raw = "{\"CommandLine\":\"\\\"set -euo pipefail\\\\nKUBE=$(mktemp)\\\"\",\"WaitMs\":5000\n…[truncated]";
+        let cleaned = extract_clean_tool_arg(raw, &["CommandLine", "cmd"]);
+        assert!(cleaned.starts_with("set -euo pipefail"));
+        assert!(!cleaned.starts_with('{'));
+    }
+
+    #[test]
+    fn test_extract_edited_paths_handles_codex_apply_patch() {
+        let patch = "*** Begin Patch\n*** Update File: src/App.tsx\n@@\n*** Add File: src/New.tsx\n*** End Patch";
+        let files = extract_edited_paths(patch);
+        assert_eq!(files, vec!["src/App.tsx", "src/New.tsx"]);
+    }
 }
