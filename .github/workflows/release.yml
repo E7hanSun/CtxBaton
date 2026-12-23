@@ -10,34 +10,73 @@ permissions:
   contents: write
 
 jobs:
-  release-macos:
-    name: Build & Publish macOS Bundle + OTA Manifest
-    runs-on: macos-latest
+  verify:
+    name: Verify Version & Tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Validate manifest versions and tag
+        id: meta
+        run: |
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            node scripts/check-version.mjs --tag "${{ github.ref_name }}"
+          else
+            node scripts/check-version.mjs
+          fi
+          VERSION="$(node -p "require('./package.json').version")"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    needs: verify
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: Apple Silicon (arm64)
+            target: aarch64-apple-darwin
+          - arch: Intel (x64)
+            target: x86_64-apple-darwin
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 10
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Setup Rust toolchain
+      - name: Setup Rust toolchain (${{ matrix.target }})
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          key: ${{ matrix.target }}
 
       - name: Determine updater build args
         id: updater_cfg
@@ -45,15 +84,16 @@ jobs:
           HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: |
           if [ "$HAS_UPDATER_KEY" = "true" ]; then
-            echo "args=--config src-tauri/tauri.release.conf.json" >> "$GITHUB_OUTPUT"
+            echo "args=--target ${{ matrix.target }} --config src-tauri/tauri.release.conf.json" >> "$GITHUB_OUTPUT"
           else
-            echo "args=" >> "$GITHUB_OUTPUT"
+            echo "args=--target ${{ matrix.target }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Tauri bundle & upload to GitHub Release
-        uses: tauri-apps/tauri-action@v0
+        uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD || '' }}
           # Optional Apple Developer signing & notarization secrets:
@@ -64,15 +104,78 @@ jobs:
           # APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           # APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         with:
-          tagName: v__VERSION__
-          releaseName: CtxBaton v__VERSION__
+          tagName: ${{ needs.verify.outputs.tag }}
+          releaseName: CtxBaton ${{ needs.verify.outputs.tag }}
           releaseBody: |
-            ## CtxBaton v__VERSION__
+            ## CtxBaton ${{ needs.verify.outputs.tag }}
 
-            Download the `.dmg` installer below and drag **CtxBaton.app** into `/Applications`.
+            Download the macOS installer matching your chip (`aarch64` for Apple Silicon M1–M4, `x64` for Intel) and drag **CtxBaton.app** into `/Applications`.
             Existing installations can update in-app via **Settings → Software Update (OTA)** or the menu bar tray.
 
             > Note: If the build is unsigned (ad-hoc), macOS Gatekeeper may require right-click → Open or `xattr -cr /Applications/CtxBaton.app` on first launch.
           releaseDraft: true
           prerelease: false
+          retryAttempts: 3
           args: ${{ steps.updater_cfg.outputs.args }}
+
+  finalize:
+    name: Generate Checksums & Release Notes
+    needs: [verify, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download release artifacts & compute SHA256SUMS.txt
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          mkdir -p release-assets
+          gh release download "$TAG" \
+            -R "${{ github.repository }}" \
+            --pattern "*.dmg" \
+            --pattern "*.app.tar.gz" \
+            --dir release-assets
+          (
+            cd release-assets
+            sha256sum * | sort -k2 > ../SHA256SUMS.txt
+          )
+          cat SHA256SUMS.txt
+          gh release upload "$TAG" SHA256SUMS.txt \
+            -R "${{ github.repository }}" \
+            --clobber
+
+      - name: Append auto-generated changelog to release notes
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          AUTO_NOTES="$(gh api "repos/${{ github.repository }}/releases/generate-notes" \
+            -f tag_name="$TAG" \
+            --jq '.body' || true)"
+          export AUTO_NOTES
+
+          node -e '
+            const fs = require("node:fs");
+            const tag = process.env.TAG;
+            const autoNotes = (process.env.AUTO_NOTES || "").trim();
+            const parts = [
+              `## CtxBaton ${tag}`,
+              "",
+              "Download the macOS installer matching your chip (`aarch64` for Apple Silicon M1-M4, `x64` for Intel) and drag **CtxBaton.app** into `/Applications`.",
+              "Existing installations can update in-app via **Settings -> Software Update (OTA)** or the menu bar tray.",
+              "",
+              "Verify integrity with `SHA256SUMS.txt`:",
+              "```bash",
+              "shasum -a 256 -c SHA256SUMS.txt --ignore-missing",
+              "```",
+              "",
+              "> Note: If the build is unsigned (ad-hoc), macOS Gatekeeper may require right-click -> Open or `xattr -cr /Applications/CtxBaton.app` on first launch.",
+            ];
+            if (autoNotes) {
+              parts.push("", "---", "", autoNotes);
+            }
+            fs.writeFileSync("release-notes.md", parts.join("\n") + "\n");
+          '
+
+          gh release edit "$TAG" \
+            -R "${{ github.repository }}" \
+            --notes-file release-notes.md
