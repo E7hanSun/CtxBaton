@@ -1,6 +1,12 @@
 name: CI
 
 on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "README*.md"
+      - "docs/**"
+      - "LICENSE"
   workflow_dispatch:
 
 permissions:
