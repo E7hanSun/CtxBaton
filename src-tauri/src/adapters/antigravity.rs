@@ -13,8 +13,9 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
 use crate::adapters::{
-    collect_windowed_events, file_fingerprint, open_maybe_zst, parse_timestamp_ms, AdapterError, SessionAdapter,
-    MAX_EVENT_CONTENT_BYTES,
+    collect_events_near_ends, collect_windowed_events, file_fingerprint, fts_body_from_events,
+    open_maybe_zst, parse_timestamp_ms, AdapterError, SessionAdapter, FTS_EVENT_WINDOW,
+    FTS_TAIL_READ_BYTES, MAX_EVENT_CONTENT_BYTES,
 };
 use crate::ucf::{
     make_preview, truncate_utf8, ArtifactRef, Event, EventRole, Session, SessionDetail,
@@ -291,31 +292,17 @@ impl SessionAdapter for AntigravityAdapter {
             }
         }
 
+        // Artifacts come first but may not use the whole budget: the transcript always gets a share.
+        let mut buf = truncate_utf8(&buf, max_bytes / 2);
         let path = Path::new(&session.source_path);
         if path.is_file() {
-            let reader = open_maybe_zst(path)?;
-            for line in reader.lines().take(1200).flatten() {
-                if buf.len() >= max_bytes {
-                    break;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                    continue;
-                };
-                let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
-                if (typ == "USER_INPUT" || typ == "PLANNER_RESPONSE")
-                    && let Some(c) = v.get("content").and_then(|s| s.as_str())
-                {
-                    let cleaned = if typ == "USER_INPUT" {
-                        clean_antigravity_user_text(c)
-                    } else {
-                        c.trim().to_string()
-                    };
-                    if !cleaned.is_empty() {
-                        buf.push_str(&truncate_utf8(&cleaned, 2048));
-                        buf.push('\n');
-                    }
-                }
-            }
+            let events = collect_events_near_ends(
+                path,
+                FTS_EVENT_WINDOW,
+                FTS_TAIL_READ_BYTES,
+                parse_antigravity_line,
+            )?;
+            buf.push_str(&fts_body_from_events(&events, max_bytes.saturating_sub(buf.len())));
         }
         Ok(truncate_utf8(&buf, max_bytes))
     }
@@ -647,6 +634,14 @@ mod tests {
         let last = detail.events.last().unwrap();
         assert_eq!(last.content, "build failed: missing asset");
         assert!(last.is_error);
+
+        // Search text: artifacts, then both ends of the transcript, even with a large artifact.
+        fs::write(conv.join("plan.md"), format!("# Onboarding Plan\n{}", "detail ".repeat(20_000))).unwrap();
+        let body = adapter.extract_fts_body(&sessions[0], 32 * 1024).unwrap();
+        assert!(body.contains("Onboarding Plan"));
+        assert!(body.contains("Original goal"));
+        assert!(body.contains("build failed: missing asset"));
+        assert!(body.len() <= 32 * 1024 + 32);
     }
 
     #[test]

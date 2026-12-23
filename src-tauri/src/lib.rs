@@ -88,7 +88,8 @@ pub fn run() {
                         let db_clone = Arc::clone(&tray_db);
                         std::thread::spawn(move || {
                             let summary = sync_all_adapters_lockfree(&db_clone);
-                            let _ = app_clone.emit("ctxbaton://sessions-updated", &summary);
+                            let _ = app_clone.emit(watcher::SESSIONS_UPDATED_EVENT, &summary);
+                            watcher::spawn_backfill_if_pending(&app_clone, &db_clone, &summary);
                         });
                     }
                     "check_updates" => {

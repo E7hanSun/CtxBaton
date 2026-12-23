@@ -14,13 +14,11 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    collect_windowed_events, file_fingerprint, normalize_epoch_ms, open_maybe_zst,
-    parse_timestamp_ms, AdapterError, DiscoveredSession, SessionAdapter, MAX_EVENT_CONTENT_BYTES,
+    collect_events_near_ends, collect_windowed_events, file_fingerprint, fts_body_from_events,
+    normalize_epoch_ms, open_maybe_zst, parse_timestamp_ms, AdapterError, SessionAdapter,
+    FTS_EVENT_WINDOW, FTS_TAIL_READ_BYTES, MAX_EVENT_CONTENT_BYTES,
 };
 
-/// Deep-index full rollout contents for the N most recent Codex sessions during sync;
-/// older `.zst` archives index metadata/preview immediately and decompress lazily on open.
-const CODEX_DEEP_INDEX_LIMIT: usize = 35;
 use crate::ucf::{
     make_preview, truncate_utf8, Event, EventRole, Session, SessionDetail, SourceTool, ToolKind,
 };
@@ -220,26 +218,6 @@ impl SessionAdapter for CodexAdapter {
         Ok(self.discover_from_filesystem())
     }
 
-    fn discover_with_bodies(&self) -> Result<Vec<DiscoveredSession>, AdapterError> {
-        let mut sessions = self.discover_sessions()?;
-        sessions.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-        Ok(sessions
-            .into_iter()
-            .enumerate()
-            .map(|(idx, session)| {
-                let inline_fts_body = if idx < CODEX_DEEP_INDEX_LIMIT {
-                    None
-                } else {
-                    Some(format!("{}\n{}", session.title, session.preview))
-                };
-                DiscoveredSession {
-                    session,
-                    inline_fts_body,
-                }
-            })
-            .collect())
-    }
-
     fn load_detail(
         &self,
         session: &Session,
@@ -279,38 +257,13 @@ impl SessionAdapter for CodexAdapter {
             return Ok(session.preview.clone());
         }
 
-        let reader = open_maybe_zst(path)?;
-        let mut buf = String::new();
-
-        // Stream until byte budget is met so 360MB rollouts are indexed in milliseconds
-        for line in reader.lines().take(2500).flatten() {
-            if buf.len() >= max_bytes {
-                break;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(line.trim()) else {
-                continue;
-            };
-            if v.get("type").and_then(|s| s.as_str()) != Some("response_item") {
-                continue;
-            }
-            let Some(payload) = v.get("payload") else {
-                continue;
-            };
-            if payload.get("type").and_then(|s| s.as_str()) == Some("message") {
-                let role = payload.get("role").and_then(|s| s.as_str()).unwrap_or("");
-                if role == "user" || role == "assistant" {
-                    let txt = extract_codex_message_content(payload.get("content"));
-                    if role == "user" && is_codex_injected_system_message(&txt) {
-                        continue;
-                    }
-                    if !txt.trim().is_empty() {
-                        buf.push_str(&truncate_utf8(&txt, 2048));
-                        buf.push('\n');
-                    }
-                }
-            }
-        }
-        Ok(truncate_utf8(&buf, max_bytes))
+        let events = collect_events_near_ends(
+            path,
+            FTS_EVENT_WINDOW,
+            FTS_TAIL_READ_BYTES,
+            parse_codex_rollout_line,
+        )?;
+        Ok(fts_body_from_events(&events, max_bytes))
     }
 }
 
@@ -678,6 +631,9 @@ mod tests {
             lines.push(msg("assistant", "output_text", &format!("step {i}")));
             lines.push(r#"{"timestamp":"2026-12-01T10:00:02Z","type":"event_msg","payload":{"type":"token_count"}}"#.to_string());
         }
+        lines.push(
+            r#"{"timestamp":"2026-12-01T11:00:00Z","type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":\"cargo nextest run --workspace\"}"}}"#.to_string(),
+        );
         lines.push(msg("user", "input_text", "Now profile the zstd path"));
         fs::write(
             day.join("rollout-2026-12-01T10-00-00-long-1.jsonl"),
@@ -692,6 +648,14 @@ mod tests {
         assert!(detail.events[0].content.starts_with("Original goal"));
         assert_eq!(detail.events.last().unwrap().content, "Now profile the zstd path");
         assert!(detail.events.iter().any(|e| e.content == "step 3999"));
+
+        // Search text covers both ends, and a tool call is indexed by what it ran.
+        let body = adapter.extract_fts_body(&sessions[0], 32 * 1024).unwrap();
+        assert!(body.contains("Original goal"));
+        assert!(body.contains("Now profile the zstd path"));
+        assert!(body.contains("cargo nextest run"));
+        assert!(!body.contains("Call `shell`"));
+        assert!(body.len() <= 32 * 1024 + 32);
     }
 
     #[test]

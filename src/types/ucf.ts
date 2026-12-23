@@ -74,6 +74,9 @@ export interface SyncSummary {
   total_sessions: number;
   indexed_sessions: number;
   skipped_unchanged: number;
+  removed_sessions: number;
+  backfilled_sessions: number;
+  pending_deep_index: number;
   claude_code_count: number;
   codex_count: number;
   antigravity_count: number;

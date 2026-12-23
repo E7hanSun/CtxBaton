@@ -25,6 +25,7 @@ use crate::handoff::{
 };
 use crate::ucf::{SearchHit, Session, SessionDetail, SourceTool, SyncSummary};
 use crate::updater::{check_updates, download_and_install_update, UpdateInfo, UpdaterState};
+use crate::watcher::spawn_backfill_if_pending;
 
 pub struct AppState {
     pub db: Arc<Mutex<IndexDb>>,
@@ -47,11 +48,18 @@ pub fn health_check() -> HealthStatus {
 }
 
 #[tauri::command]
-pub async fn sync_sessions(state: State<'_, AppState>) -> Result<SyncSummary, String> {
+pub async fn sync_sessions(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SyncSummary, String> {
     let db = Arc::clone(&state.db);
-    tauri::async_runtime::spawn_blocking(move || sync_all_adapters_lockfree(&db))
-        .await
-        .map_err(|e| format!("sync task failed: {e}"))
+    tauri::async_runtime::spawn_blocking(move || {
+        let summary = sync_all_adapters_lockfree(&db);
+        spawn_backfill_if_pending(&app, &db, &summary);
+        summary
+    })
+    .await
+    .map_err(|e| format!("sync task failed: {e}"))
 }
 
 #[tauri::command]

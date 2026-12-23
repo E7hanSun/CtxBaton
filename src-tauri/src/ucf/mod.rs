@@ -167,13 +167,31 @@ pub struct SearchHit {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncSummary {
     pub total_sessions: usize,
+    /// Rows written this pass, for any reason.
     pub indexed_sessions: usize,
     pub skipped_unchanged: usize,
+    /// Indexed sessions that no longer exist at the source and were removed.
+    #[serde(default)]
+    pub removed_sessions: usize,
+    /// Part of `indexed_sessions`: unchanged sessions whose full text was filled in now.
+    #[serde(default)]
+    pub backfilled_sessions: usize,
+    /// Sessions still indexed by title and preview only, waiting for a later pass.
+    #[serde(default)]
+    pub pending_deep_index: usize,
     pub claude_code_count: usize,
     pub codex_count: usize,
     pub antigravity_count: usize,
     pub duration_ms: u64,
     pub warnings: Vec<String>,
+}
+
+impl SyncSummary {
+    /// Whether session lists could look different after this pass. Filling in full text for
+    /// unchanged sessions does not count: it only affects search results.
+    pub fn has_visible_changes(&self) -> bool {
+        self.indexed_sessions > self.backfilled_sessions || self.removed_sessions > 0
+    }
 }
 
 /// Truncate UTF-8 text safely by byte budget while preserving valid char boundaries.

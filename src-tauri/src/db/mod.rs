@@ -1,5 +1,6 @@
 //! SQLite + FTS5 local session index and full-text search.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -17,6 +18,29 @@ pub enum DbError {
 }
 
 pub const SCRATCHPAD_WORKSPACE_ID: &str = "__scratchpad__";
+
+/// Version of the index layout and of what adapters put into it. The index is a pure cache of
+/// the IDEs' own session stores, so a mismatch drops and rebuilds it instead of migrating.
+/// Bump this when the schema changes or when adapters extract different text or metadata.
+pub const SCHEMA_VERSION: i64 = 4;
+
+/// One session row to write, with the text that goes into the full-text index.
+#[derive(Debug, Clone)]
+pub struct IndexEntry {
+    pub session: Session,
+    pub fts_body: String,
+    /// `false` when `fts_body` is only the title and preview and the session's own text
+    /// still has to be extracted by a later sync pass.
+    pub fts_complete: bool,
+}
+
+/// What the index currently holds for a session, used to skip unchanged ones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct IndexedState {
+    pub mtime_ms: i64,
+    pub size_bytes: u64,
+    pub fts_complete: bool,
+}
 
 /// Private-use sentinels wrapping matched terms in search snippets. The frontend splits on
 /// them and renders highlights as elements, so indexed session text is never parsed as HTML.
@@ -107,13 +131,28 @@ impl IndexDb {
     }
 
     fn init_schema(&self) -> Result<(), DbError> {
-        const CURRENT_SCHEMA_VERSION: i64 = 3;
-
         self.conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
+            "#,
+        )?;
 
+        let ver: i64 = self
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or(0);
+        if ver != SCHEMA_VERSION {
+            self.conn.execute_batch(
+                r#"
+                DROP TABLE IF EXISTS sessions;
+                DROP TABLE IF EXISTS sessions_fts;
+                "#,
+            )?;
+        }
+
+        self.conn.execute_batch(
+            r#"
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY,
                 native_id TEXT NOT NULL,
@@ -131,7 +170,8 @@ impl IndexDb {
                 is_archived INTEGER NOT NULL DEFAULT 0,
                 source_path TEXT NOT NULL,
                 source_mtime_ms INTEGER NOT NULL DEFAULT 0,
-                source_size_bytes INTEGER NOT NULL DEFAULT 0
+                source_size_bytes INTEGER NOT NULL DEFAULT 0,
+                fts_complete INTEGER NOT NULL DEFAULT 1
             );
 
             CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
@@ -148,29 +188,13 @@ impl IndexDb {
             );
             "#,
         )?;
-
-        let ver: i64 = self
-            .conn
-            .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .unwrap_or(0);
-        if ver < CURRENT_SCHEMA_VERSION {
-            // Index DB is a pure local cache; rebuild cleanly when adapter normalization upgrades
-            self.conn.execute_batch(
-                r#"
-                DELETE FROM sessions;
-                DELETE FROM sessions_fts;
-                PRAGMA user_version = 2;
-                "#,
-            )?;
-        }
+        self.conn
+            .execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
 
         Ok(())
     }
 
-    pub fn upsert_sessions_batch(
-        &mut self,
-        items: &[(Session, String)],
-    ) -> Result<(), DbError> {
+    pub fn upsert_sessions_batch(&mut self, items: &[IndexEntry]) -> Result<(), DbError> {
         if items.is_empty() {
             return Ok(());
         }
@@ -182,12 +206,12 @@ impl IndexDb {
                     id, native_id, source_tool, workspace_path, git_branch,
                     title, preview, model, created_at, updated_at,
                     token_estimate, message_count, parent_session_id, is_archived,
-                    source_path, source_mtime_ms, source_size_bytes
+                    source_path, source_mtime_ms, source_size_bytes, fts_complete
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5,
                     ?6, ?7, ?8, ?9, ?10,
                     ?11, ?12, ?13, ?14,
-                    ?15, ?16, ?17
+                    ?15, ?16, ?17, ?18
                 )
                 ON CONFLICT(id) DO UPDATE SET
                     native_id = excluded.native_id,
@@ -205,7 +229,8 @@ impl IndexDb {
                     is_archived = excluded.is_archived,
                     source_path = excluded.source_path,
                     source_mtime_ms = excluded.source_mtime_ms,
-                    source_size_bytes = excluded.source_size_bytes
+                    source_size_bytes = excluded.source_size_bytes,
+                    fts_complete = excluded.fts_complete
                 "#,
             )?;
             let mut del_fts =
@@ -214,7 +239,12 @@ impl IndexDb {
                 "INSERT INTO sessions_fts (session_id, title, workspace_path, preview, body) VALUES (?1, ?2, ?3, ?4, ?5)",
             )?;
 
-            for (session, fts_body) in items {
+            for IndexEntry {
+                session,
+                fts_body,
+                fts_complete,
+            } in items
+            {
                 upsert_stmt.execute(params![
                     session.id,
                     session.native_id,
@@ -233,6 +263,7 @@ impl IndexDb {
                     session.source_path,
                     session.source_mtime_ms,
                     session.source_size_bytes as i64,
+                    fts_complete,
                 ])?;
                 del_fts.execute(params![session.id])?;
                 ins_fts.execute(params![
@@ -248,44 +279,44 @@ impl IndexDb {
         Ok(())
     }
 
-    pub fn load_all_fingerprints(
-        &self,
-    ) -> Result<std::collections::HashMap<String, (i64, u64)>, DbError> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT id, source_mtime_ms, source_size_bytes FROM sessions")?;
+    pub fn load_index_states(&self) -> Result<HashMap<String, IndexedState>, DbError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, source_mtime_ms, source_size_bytes, fts_complete FROM sessions",
+        )?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
-                (r.get::<_, i64>(1)?, r.get::<_, i64>(2)? as u64),
+                IndexedState {
+                    mtime_ms: r.get(1)?,
+                    size_bytes: r.get::<_, i64>(2)? as u64,
+                    fts_complete: r.get(3)?,
+                },
             ))
         })?;
-        let mut map = std::collections::HashMap::new();
+        let mut map = HashMap::new();
         for r in rows {
-            let (id, fp) = r?;
-            map.insert(id, fp);
+            let (id, state) = r?;
+            map.insert(id, state);
         }
         Ok(map)
     }
 
-    /// Remove stale `history:` fallback rows beyond the latest synced set.
-    pub fn prune_stale_history_sessions(
+    /// Remove one tool's indexed sessions that its latest scan no longer found
+    /// (deleted, cleaned up by the IDE, or aged out of the history fallback).
+    pub fn prune_missing_sessions(
         &mut self,
-        keep_ids: &std::collections::HashSet<String>,
+        tool: SourceTool,
+        keep_ids: &HashSet<String>,
     ) -> Result<usize, DbError> {
         let mut stmt = self
             .conn
-            .prepare("SELECT id FROM sessions WHERE source_path LIKE 'history:%'")?;
-        let existing: Vec<String> = stmt
-            .query_map([], |r| r.get::<_, String>(0))?
+            .prepare("SELECT id FROM sessions WHERE source_tool = ?1")?;
+        let to_remove: Vec<String> = stmt
+            .query_map(params![tool.as_str()], |r| r.get::<_, String>(0))?
             .filter_map(|r| r.ok())
-            .collect();
-        drop(stmt);
-
-        let to_remove: Vec<String> = existing
-            .into_iter()
             .filter(|id| !keep_ids.contains(id))
             .collect();
+        drop(stmt);
         if to_remove.is_empty() {
             return Ok(0);
         }
@@ -316,76 +347,11 @@ impl IndexDb {
     }
 
     pub fn upsert_session(&mut self, session: &Session, fts_body: &str) -> Result<(), DbError> {
-        let tx = self.conn.transaction()?;
-        tx.execute(
-            r#"
-            INSERT INTO sessions (
-                id, native_id, source_tool, workspace_path, git_branch,
-                title, preview, model, created_at, updated_at,
-                token_estimate, message_count, parent_session_id, is_archived,
-                source_path, source_mtime_ms, source_size_bytes
-            ) VALUES (
-                ?1, ?2, ?3, ?4, ?5,
-                ?6, ?7, ?8, ?9, ?10,
-                ?11, ?12, ?13, ?14,
-                ?15, ?16, ?17
-            )
-            ON CONFLICT(id) DO UPDATE SET
-                native_id = excluded.native_id,
-                source_tool = excluded.source_tool,
-                workspace_path = excluded.workspace_path,
-                git_branch = excluded.git_branch,
-                title = excluded.title,
-                preview = excluded.preview,
-                model = excluded.model,
-                created_at = excluded.created_at,
-                updated_at = excluded.updated_at,
-                token_estimate = excluded.token_estimate,
-                message_count = excluded.message_count,
-                parent_session_id = excluded.parent_session_id,
-                is_archived = excluded.is_archived,
-                source_path = excluded.source_path,
-                source_mtime_ms = excluded.source_mtime_ms,
-                source_size_bytes = excluded.source_size_bytes
-            "#,
-            params![
-                session.id,
-                session.native_id,
-                session.source_tool.as_str(),
-                session.workspace_path,
-                session.git_branch,
-                session.title,
-                session.preview,
-                session.model,
-                session.created_at,
-                session.updated_at,
-                session.token_estimate as i64,
-                session.message_count as i64,
-                session.parent_session_id,
-                if session.is_archived { 1 } else { 0 },
-                session.source_path,
-                session.source_mtime_ms,
-                session.source_size_bytes as i64,
-            ],
-        )?;
-
-        tx.execute(
-            "DELETE FROM sessions_fts WHERE session_id = ?1",
-            params![session.id],
-        )?;
-        tx.execute(
-            "INSERT INTO sessions_fts (session_id, title, workspace_path, preview, body) VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                session.id,
-                session.title,
-                session.workspace_path.as_deref().unwrap_or(""),
-                session.preview,
-                fts_body,
-            ],
-        )?;
-
-        tx.commit()?;
-        Ok(())
+        self.upsert_sessions_batch(&[IndexEntry {
+            session: session.clone(),
+            fts_body: fts_body.to_string(),
+            fts_complete: true,
+        }])
     }
 
     pub fn get_session(&self, session_id: &str) -> Result<Option<Session>, DbError> {
@@ -486,8 +452,7 @@ impl IndexDb {
             "#,
         )?;
 
-        let mut grouped: std::collections::HashMap<String, WorkspaceSummary> =
-            std::collections::HashMap::new();
+        let mut grouped: HashMap<String, WorkspaceSummary> = HashMap::new();
 
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -551,7 +516,7 @@ impl IndexDb {
                    s.token_estimate, s.message_count, s.parent_session_id, s.is_archived,
                    s.source_path, s.source_mtime_ms, s.source_size_bytes,
                    snippet(sessions_fts, 4, '{SNIPPET_MARK_OPEN}', '{SNIPPET_MARK_CLOSE}', '…', 24) AS snip,
-                   bm25(sessions_fts, 5.0, 2.0, 2.0, 1.0) AS rank
+                   bm25(sessions_fts, 0.0, 5.0, 2.0, 2.0, 1.0) AS rank
             FROM sessions_fts
             JOIN sessions s ON s.id = sessions_fts.session_id
             WHERE sessions_fts MATCH ?1
@@ -740,11 +705,16 @@ mod tests {
             r"C:\Users\demo\code\CtxBaton"
         );
 
+        let entry = |session, body: &str| IndexEntry {
+            session,
+            fts_body: body.to_string(),
+            fts_complete: true,
+        };
         db.upsert_sessions_batch(&[
-            (s_real, "real".to_string()),
-            (s_tmp1, "tmp1".to_string()),
-            (s_tmp2, "tmp2".to_string()),
-            (s_hash, "hash".to_string()),
+            entry(s_real, "real"),
+            entry(s_tmp1, "tmp1"),
+            entry(s_tmp2, "tmp2"),
+            entry(s_hash, "hash"),
         ])
         .unwrap();
 
@@ -758,5 +728,98 @@ mod tests {
             .list_sessions(None, Some(SCRATCHPAD_WORKSPACE_ID), true, false, 50)
             .unwrap();
         assert_eq!(scratch_sessions.len(), 3);
+    }
+
+    #[test]
+    fn test_index_survives_reopen_and_rebuilds_on_version_mismatch() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("index.db");
+        let s1 = sample_session("a1", SourceTool::Codex, "Keep me", "/repo/app");
+
+        {
+            let mut db = IndexDb::open(&path).unwrap();
+            db.upsert_session(&s1, "body").unwrap();
+        }
+        {
+            // Same version: the index is kept, not rebuilt on every launch.
+            let db = IndexDb::open(&path).unwrap();
+            assert!(db.get_session(&s1.id).unwrap().is_some());
+            assert_eq!(db.search_sessions("body", None, 10).unwrap().len(), 1);
+            let ver: i64 = db
+                .conn
+                .query_row("PRAGMA user_version", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(ver, SCHEMA_VERSION);
+        }
+
+        // An index written by an older build (other version, no `fts_complete` column).
+        let old = dir.path().join("old.db");
+        {
+            let conn = Connection::open(&old).unwrap();
+            conn.execute_batch(
+                r#"
+                CREATE TABLE sessions (id TEXT PRIMARY KEY, native_id TEXT NOT NULL,
+                    source_tool TEXT NOT NULL, title TEXT NOT NULL, source_path TEXT NOT NULL);
+                INSERT INTO sessions VALUES ('codex:stale', 'stale', 'codex', 'Stale', '/tmp/x');
+                CREATE VIRTUAL TABLE sessions_fts USING fts5(session_id UNINDEXED, title);
+                PRAGMA user_version = 2;
+                "#,
+            )
+            .unwrap();
+        }
+        let mut db = IndexDb::open(&old).unwrap();
+        assert!(db.get_session("codex:stale").unwrap().is_none());
+        db.upsert_session(&s1, "body").unwrap();
+        assert_eq!(db.search_sessions("body", None, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn test_prune_missing_sessions_is_scoped_to_one_tool() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let keep = sample_session("keep", SourceTool::Codex, "Keep", "/repo/app");
+        let gone = sample_session("gone", SourceTool::Codex, "Gone", "/repo/app");
+        let other = sample_session("other", SourceTool::ClaudeCode, "Other tool", "/repo/app");
+        for s in [&keep, &gone, &other] {
+            db.upsert_session(s, "needle").unwrap();
+        }
+
+        let keep_ids: HashSet<String> = [keep.id.clone()].into_iter().collect();
+        assert_eq!(db.prune_missing_sessions(SourceTool::Codex, &keep_ids).unwrap(), 1);
+        assert!(db.get_session(&keep.id).unwrap().is_some());
+        assert!(db.get_session(&gone.id).unwrap().is_none());
+        assert!(db.get_session(&other.id).unwrap().is_some());
+        // The full-text rows go with them.
+        let hits = db.search_sessions("needle", None, 10).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(db.prune_missing_sessions(SourceTool::Codex, &keep_ids).unwrap(), 0);
+    }
+
+    #[test]
+    fn test_incomplete_flag_roundtrip_and_title_outranks_body() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let in_title = sample_session("t", SourceTool::Codex, "Kubernetes rollout stuck", "/repo/a");
+        let in_body = sample_session("b", SourceTool::Codex, "Misc chat", "/repo/b");
+        db.upsert_sessions_batch(&[
+            IndexEntry {
+                session: in_body.clone(),
+                fts_body: "we briefly mentioned kubernetes once".to_string(),
+                fts_complete: false,
+            },
+            IndexEntry {
+                session: in_title.clone(),
+                fts_body: "unrelated text".to_string(),
+                fts_complete: true,
+            },
+        ])
+        .unwrap();
+
+        let states = db.load_index_states().unwrap();
+        assert!(!states[&in_body.id].fts_complete);
+        assert!(states[&in_title.id].fts_complete);
+        assert_eq!(states[&in_title.id].size_bytes, 2048);
+
+        let hits = db.search_sessions("kubernetes", None, 10).unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].session.id, in_title.id);
     }
 }
