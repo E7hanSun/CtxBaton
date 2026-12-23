@@ -37,7 +37,7 @@ CtxBaton/
 
 ## 开发约定
 
-- **分支与 PR 流程（GitHub Flow）**：日常开发从 `main` 切短分支（`feat/`、`fix/`、`chore/`、`docs/`），提 PR 并等待三端 CI（前端、macOS、Windows）全部通过后通过 Squash & Merge 合入 `main`，避免直接向 `main` 推送。
+- **分支与 PR 流程（GitHub Flow）**：日常开发从 `main` 切短分支（`feat/`、`fix/`、`chore/`、`docs/`），先在本地完成构建、测试与界面验证，再提 PR 并通过 Squash & Merge 合入 `main`（不强阻塞等待远程 CI check），避免直接向 `main` 推送。
 - **界面文案克制**：不写冗余的副标题、防御性说明或下拉项括号注释，保持原生桌面应用的简洁感。
 - 包管理器优先使用 `pnpm`（前端）与 `cargo`（Rust 后端）。
 - 新增 IDE 支持时，需在 `src-tauri/src/adapters/` 下实现统一的 `SessionAdapter` Trait，并附带真实脱敏样例测试（fixture tests）。
