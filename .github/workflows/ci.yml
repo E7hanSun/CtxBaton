@@ -7,12 +7,6 @@ on:
       - "README*.md"
       - "docs/**"
       - "LICENSE"
-  pull_request:
-    branches: [main]
-    paths-ignore:
-      - "README*.md"
-      - "docs/**"
-      - "LICENSE"
   workflow_dispatch:
 
 permissions:
