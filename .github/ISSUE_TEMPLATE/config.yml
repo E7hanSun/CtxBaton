@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Adapter Development Guide
+    url: https://github.com/E7hanSun/CtxBaton/blob/main/docs/CONTRIBUTING_ADAPTER.md
+    about: Step-by-step instructions for implementing a new UCF SessionAdapter
