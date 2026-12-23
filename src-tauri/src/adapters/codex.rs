@@ -526,7 +526,7 @@ fn parse_codex_rollout_meta(path: &Path, is_archived: bool) -> Result<Option<Ses
                             && p.get("role").and_then(|s| s.as_str()) == Some("user")
                         {
                             let txt = extract_codex_message_content(p.get("content"));
-                            if !txt.trim().is_empty() {
+                            if !is_codex_injected_system_message(&txt) {
                                 first_user = Some(txt);
                             }
                         }
@@ -592,6 +592,10 @@ fn is_codex_injected_system_message(text: &str) -> bool {
         || t.starts_with("# AGENTS.md instructions")
         || t.starts_with("<user_instructions>")
         || t.starts_with("<collaboration_mode>")
+        || t.starts_with("<skills_instructions>")
+        || t.starts_with("<turn_aborted>")
+        || t.starts_with("<app-context>")
+        || t.starts_with("<subagent_notification>")
     {
         return true;
     }
