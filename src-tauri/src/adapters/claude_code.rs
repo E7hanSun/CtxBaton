@@ -485,13 +485,14 @@ impl SessionAdapter for ClaudeCodeAdapter {
                 "user" => {
                     if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
                         if let Some(s) = content.as_str() {
-                            if !s.trim().is_empty() {
+                            let cleaned = strip_claude_internal_tags(s);
+                            if !cleaned.is_empty() {
                                 seq += 1;
                                 events.push(Event {
                                     seq,
                                     role: EventRole::User,
                                     timestamp: ts,
-                                    content: truncate_utf8(s, MAX_EVENT_CONTENT_BYTES),
+                                    content: truncate_utf8(&cleaned, MAX_EVENT_CONTENT_BYTES),
                                     tool_kind: None,
                                     tool_name: None,
                                     tool_input: None,
@@ -503,20 +504,22 @@ impl SessionAdapter for ClaudeCodeAdapter {
                                 let btype = blk.get("type").and_then(|s| s.as_str()).unwrap_or("");
                                 match btype {
                                     "text" => {
-                                        if let Some(txt) = blk.get("text").and_then(|s| s.as_str())
-                                            && !txt.trim().is_empty() {
+                                        if let Some(txt) = blk.get("text").and_then(|s| s.as_str()) {
+                                            let cleaned = strip_claude_internal_tags(txt);
+                                            if !cleaned.is_empty() {
                                                 seq += 1;
                                                 events.push(Event {
                                                     seq,
                                                     role: EventRole::User,
                                                     timestamp: ts,
-                                                    content: truncate_utf8(txt, MAX_EVENT_CONTENT_BYTES),
+                                                    content: truncate_utf8(&cleaned, MAX_EVENT_CONTENT_BYTES),
                                                     tool_kind: None,
                                                     tool_name: None,
                                                     tool_input: None,
                                                     is_error: false,
                                                 });
                                             }
+                                        }
                                     }
                                     "tool_result" => {
                                         let is_err = blk
@@ -647,7 +650,32 @@ impl SessionAdapter for ClaudeCodeAdapter {
 }
 
 fn extract_cc_message_text(v: &Value) -> String {
-    extract_value_text(v.get("message").and_then(|m| m.get("content")))
+    let raw = extract_value_text(v.get("message").and_then(|m| m.get("content")));
+    strip_claude_internal_tags(&raw)
+}
+
+fn strip_claude_internal_tags(raw: &str) -> String {
+    let mut out = raw.to_string();
+    for tag in [
+        "system-reminder",
+        "ide_opened_file",
+        "ide_selection",
+        "local-command-stdout",
+        "command-message",
+    ] {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        while let Some(start) = out.find(&open) {
+            if let Some(rel_end) = out[start + open.len()..].find(&close) {
+                let end = start + open.len() + rel_end + close.len();
+                out.replace_range(start..end, "");
+            } else {
+                out.truncate(start);
+                break;
+            }
+        }
+    }
+    out.trim().to_string()
 }
 
 fn extract_value_text(content: Option<&Value>) -> String {
@@ -714,5 +742,15 @@ mod tests {
         let old = sessions.iter().find(|s| s.native_id == "sess-cc-old").unwrap();
         assert!(old.is_archived);
         assert_eq!(old.workspace_path.as_deref(), Some("/Users/demo/legacy"));
+    }
+
+    #[test]
+    fn test_strip_claude_internal_tags() {
+        let raw = "<ide_opened_file>The user opened src/App.tsx</ide_opened_file>\n修复登录超时\n<system-reminder>Do not mention this</system-reminder>";
+        assert_eq!(strip_claude_internal_tags(raw), "修复登录超时");
+        assert_eq!(
+            strip_claude_internal_tags("<system-reminder>only internal</system-reminder>"),
+            ""
+        );
     }
 }

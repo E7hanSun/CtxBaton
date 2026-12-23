@@ -86,7 +86,8 @@ impl ToolKind {
             }
             "edit" | "write" | "edit_file" | "write_file" | "replace_file_content"
             | "multi_replace_file_content" | "apply_patch" => Self::EditFile,
-            "bash" | "exec" | "run_command" | "shell" | "terminal" => Self::RunCommand,
+            "bash" | "exec" | "exec_command" | "shell_command" | "run_command" | "shell"
+            | "terminal" => Self::RunCommand,
             "grep" | "glob" | "search_web" | "grep_search" | "find_by_name" | "web_search"
             | "webfetch" => Self::Search,
             "webview_browser" | "browser" => Self::Browser,

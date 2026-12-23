@@ -201,16 +201,16 @@ impl SessionAdapter for AntigravityAdapter {
                 quick_scan_transcript(&transcript);
 
             let title = sum
-                .map(|s| s.title.trim())
+                .map(|s| clean_antigravity_user_text(&s.title))
                 .filter(|t| !t.is_empty())
-                .map(|t| make_preview(t, 90))
+                .map(|t| make_preview(&t, 90))
                 .or_else(|| first_user.as_deref().map(|t| make_preview(t, 90)))
                 .unwrap_or_else(|| format!("Antigravity {}", &conv_id[..conv_id.len().min(8)]));
 
             let preview = sum
-                .map(|s| s.preview.trim())
+                .map(|s| clean_antigravity_user_text(&s.preview))
                 .filter(|p| !p.is_empty())
-                .map(|p| make_preview(p, 180))
+                .map(|p| make_preview(&p, 180))
                 .or_else(|| first_user.as_deref().map(|t| make_preview(t, 180)))
                 .unwrap_or_else(|| title.clone());
 
@@ -275,14 +275,15 @@ impl SessionAdapter for AntigravityAdapter {
 
                 match typ {
                     "USER_INPUT" => {
-                        let content = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
-                        if !content.trim().is_empty() {
+                        let raw = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
+                        let content = clean_antigravity_user_text(raw);
+                        if !content.is_empty() {
                             seq += 1;
                             events.push(Event {
                                 seq,
                                 role: EventRole::User,
                                 timestamp: ts,
-                                content: truncate_utf8(content, MAX_EVENT_CONTENT_BYTES),
+                                content: truncate_utf8(&content, MAX_EVENT_CONTENT_BYTES),
                                 tool_kind: None,
                                 tool_name: None,
                                 tool_input: None,
@@ -422,10 +423,17 @@ impl SessionAdapter for AntigravityAdapter {
                 let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
                 if (typ == "USER_INPUT" || typ == "PLANNER_RESPONSE")
                     && let Some(c) = v.get("content").and_then(|s| s.as_str())
-                        && !c.trim().is_empty() {
-                            buf.push_str(&truncate_utf8(c, 2048));
-                            buf.push('\n');
-                        }
+                {
+                    let cleaned = if typ == "USER_INPUT" {
+                        clean_antigravity_user_text(c)
+                    } else {
+                        c.trim().to_string()
+                    };
+                    if !cleaned.is_empty() {
+                        buf.push_str(&truncate_utf8(&cleaned, 2048));
+                        buf.push('\n');
+                    }
+                }
             }
         }
         Ok(truncate_utf8(&buf, max_bytes))
@@ -458,8 +466,8 @@ fn quick_scan_transcript(path: &Path) -> (Option<String>, Option<String>, u64, O
             first_user = v
                 .get("content")
                 .and_then(|s| s.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| s.to_string());
+                .map(clean_antigravity_user_text)
+                .filter(|s| !s.is_empty());
         } else if typ == "PLANNER_RESPONSE" {
             if model.is_none() {
                 model = v
@@ -474,6 +482,59 @@ fn quick_scan_transcript(path: &Path) -> (Option<String>, Option<String>, u64, O
     }
 
     (first_user, model, tokens, first_ts, count)
+}
+
+/// Strip Antigravity's internal prompt wrapper tags (`<USER_REQUEST>`, `<ADDITIONAL_METADATA>`,
+/// `<USER_SETTINGS_CHANGE>`, `<SYSTEM_MESSAGE>`, `<CONTEXT_SUMMARY>`) so only the user's real text remains.
+fn clean_antigravity_user_text(raw: &str) -> String {
+    let mut extracted = Vec::new();
+    let mut rest = raw;
+    while let Some(start) = rest.find("<USER_REQUEST>") {
+        let after = &rest[start + "<USER_REQUEST>".len()..];
+        if let Some(end) = after.find("</USER_REQUEST>") {
+            let chunk = after[..end].trim();
+            if !chunk.is_empty() {
+                extracted.push(chunk.to_string());
+            }
+            rest = &after[end + "</USER_REQUEST>".len()..];
+        } else {
+            let chunk = after.trim();
+            if !chunk.is_empty() {
+                extracted.push(chunk.to_string());
+            }
+            break;
+        }
+    }
+    if !extracted.is_empty() {
+        return extracted.join("\n\n");
+    }
+
+    let mut out = raw.to_string();
+    for tag in [
+        "ADDITIONAL_METADATA",
+        "USER_SETTINGS_CHANGE",
+        "SYSTEM_MESSAGE",
+        "CONTEXT_SUMMARY",
+    ] {
+        out = strip_xml_block(&out, tag);
+    }
+    out.trim().to_string()
+}
+
+fn strip_xml_block(input: &str, tag: &str) -> String {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let mut out = input.to_string();
+    while let Some(start) = out.find(&open) {
+        if let Some(rel_end) = out[start + open.len()..].find(&close) {
+            let end = start + open.len() + rel_end + close.len();
+            out.replace_range(start..end, "");
+        } else {
+            out.truncate(start);
+            break;
+        }
+    }
+    out
 }
 
 fn parse_first_workspace_uri(raw: &str) -> Option<String> {
@@ -494,7 +555,12 @@ fn parse_first_workspace_uri(raw: &str) -> Option<String> {
     }?;
 
     let stripped = candidate.strip_prefix("file://").unwrap_or(&candidate);
-    Some(percent_decode_simple(stripped))
+    let decoded = percent_decode_simple(stripped);
+    let bytes = decoded.as_bytes();
+    if bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' {
+        return Some(decoded[1..].to_string());
+    }
+    Some(decoded)
 }
 
 fn percent_decode_simple(input: &str) -> String {
@@ -563,5 +629,22 @@ mod tests {
             detail.artifacts[0].summary.as_deref(),
             Some("Phase 1 implementation plan")
         );
+    }
+
+    #[test]
+    fn test_clean_antigravity_user_text_strips_internal_xml() {
+        let raw = r#"<USER_REQUEST>
+清理一下磁盘空间
+</USER_REQUEST>
+<ADDITIONAL_METADATA>
+The current local time is: 2026-12-23T09:46:54+08:00.
+</ADDITIONAL_METADATA>
+<USER_SETTINGS_CHANGE>
+The user changed setting Model Selection from None to Gemini Neon (High).
+</USER_SETTINGS_CHANGE>"#;
+        assert_eq!(clean_antigravity_user_text(raw), "清理一下磁盘空间");
+
+        let plain = "Plain user prompt without tags";
+        assert_eq!(clean_antigravity_user_text(plain), plain);
     }
 }

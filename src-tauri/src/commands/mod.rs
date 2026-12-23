@@ -225,8 +225,48 @@ pub async fn generate_handoff(
             custom_next.as_deref(),
         )
         .await?;
-        pkg.estimated_tokens = (ai_md.chars().count() as f64 / 3.8).ceil() as usize;
-        pkg.markdown = ai_md;
+
+        // Ensure AI-compressed briefs retain the canonical CtxBaton header & metadata
+        // so `stamp_handoff_target` stamps the chosen target identically to rule drafts.
+        let final_md = if ai_md.trim_start().starts_with("# Context Handoff (") {
+            ai_md
+        } else {
+            let mut header = if target == HandoffTarget::Generic {
+                format!(
+                    "# Context Handoff (from {})\n\n",
+                    detail.session.source_tool.display_name()
+                )
+            } else {
+                format!(
+                    "# Context Handoff ({} → {})\n\n",
+                    detail.session.source_tool.display_name(),
+                    target.display_name()
+                )
+            };
+            header.push_str("## 0. Session Metadata\n");
+            header.push_str(&format!(
+                "- **Source**: {} (`{}`)\n",
+                detail.session.source_tool.display_name(),
+                detail.session.native_id
+            ));
+            if let Some(ws) = &detail.session.workspace_path {
+                header.push_str(&format!("- **Workspace**: `{ws}`\n"));
+            }
+            if let Some(branch) = pkg
+                .repo_snapshot
+                .as_ref()
+                .and_then(|r| r.git_branch.as_deref())
+                .or(detail.session.git_branch.as_deref())
+            {
+                header.push_str(&format!("- **Git Branch**: `{branch}`\n"));
+            }
+            header.push('\n');
+            header.push_str(&ai_md);
+            header
+        };
+
+        pkg.estimated_tokens = (final_md.chars().count() as f64 / 3.8).ceil() as usize;
+        pkg.markdown = final_md;
         pkg.compression_mode = format!("llm:{model_label}");
     }
 

@@ -102,7 +102,7 @@ impl IndexDb {
     }
 
     fn init_schema(&self) -> Result<(), DbError> {
-        const CURRENT_SCHEMA_VERSION: i64 = 2;
+        const CURRENT_SCHEMA_VERSION: i64 = 3;
 
         self.conn.execute_batch(
             r#"
