@@ -155,14 +155,9 @@ export function ConfigHubView({
             <ArrowLeft className="h-3.5 w-3.5" />
             {t("back")}
           </button>
-          <div>
-            <h2 className="text-[14px] font-semibold text-[var(--label)]">
-              {t("configHubTitle")}
-            </h2>
-            <p className="text-[11.5px] text-[var(--label-2)]">
-              {t("configHubSubtitle")}
-            </p>
-          </div>
+          <h2 className="text-[14px] font-semibold text-[var(--label)]">
+            {t("configHubTitle")}
+          </h2>
         </div>
 
         <div className="inline-flex rounded-lg bg-[var(--fill-2)] p-0.5 text-[12px]">
