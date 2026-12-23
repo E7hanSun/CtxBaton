@@ -14,8 +14,8 @@ use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    file_fingerprint, normalize_epoch_ms, open_maybe_zst, parse_timestamp_ms, AdapterError,
-    DiscoveredSession, SessionAdapter, MAX_EVENT_CONTENT_BYTES,
+    collect_windowed_events, file_fingerprint, normalize_epoch_ms, open_maybe_zst,
+    parse_timestamp_ms, AdapterError, DiscoveredSession, SessionAdapter, MAX_EVENT_CONTENT_BYTES,
 };
 
 /// Deep-index full rollout contents for the N most recent Codex sessions during sync;
@@ -254,137 +254,8 @@ impl SessionAdapter for CodexAdapter {
             });
         }
 
-        let reader = open_maybe_zst(path)?;
-        let mut events = Vec::new();
-        let mut seq = 0u32;
-
-        // Bound total lines scanned so a 360MB rollout file stays responsive
-        for line in reader.lines().take(6000).flatten() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
-            let ts = v
-                .get("timestamp")
-                .and_then(|s| s.as_str())
-                .and_then(parse_timestamp_ms);
-
-            match typ {
-                "response_item" => {
-                    let Some(payload) = v.get("payload") else {
-                        continue;
-                    };
-                    let ptype = payload.get("type").and_then(|s| s.as_str()).unwrap_or("");
-                    match ptype {
-                        "message" => {
-                            let role_str = payload.get("role").and_then(|s| s.as_str()).unwrap_or("");
-                            if role_str == "developer" || role_str == "system" {
-                                continue;
-                            }
-                            let role = if role_str == "user" {
-                                EventRole::User
-                            } else {
-                                EventRole::Assistant
-                            };
-                            let text = extract_codex_message_content(payload.get("content"));
-                            if role == EventRole::User && is_codex_injected_system_message(&text) {
-                                continue;
-                            }
-                            if !text.trim().is_empty() {
-                                seq += 1;
-                                events.push(Event {
-                                    seq,
-                                    role,
-                                    timestamp: ts,
-                                    content: truncate_utf8(&text, MAX_EVENT_CONTENT_BYTES),
-                                    tool_kind: None,
-                                    tool_name: None,
-                                    tool_input: None,
-                                    is_error: false,
-                                });
-                            }
-                        }
-                        "custom_tool_call" | "function_call" => {
-                            let name = payload
-                                .get("name")
-                                .and_then(|s| s.as_str())
-                                .unwrap_or("tool")
-                                .to_string();
-                            let raw_input = payload
-                                .get("input")
-                                .or_else(|| payload.get("arguments"))
-                                .map(|val| match val {
-                                    Value::String(s) => s.clone(),
-                                    other => other.to_string(),
-                                });
-                            seq += 1;
-                            events.push(Event {
-                                seq,
-                                role: EventRole::Tool,
-                                timestamp: ts,
-                                content: format!("Call `{name}`"),
-                                tool_kind: Some(ToolKind::classify(&name)),
-                                tool_name: Some(name),
-                                tool_input: raw_input.map(|s| truncate_utf8(&s, 2048)),
-                                is_error: false,
-                            });
-                        }
-                        "custom_tool_call_output" | "function_call_output" => {
-                            let out = payload
-                                .get("output")
-                                .and_then(|s| s.as_str())
-                                .unwrap_or("");
-                            if !out.trim().is_empty() {
-                                seq += 1;
-                                events.push(Event {
-                                    seq,
-                                    role: EventRole::Tool,
-                                    timestamp: ts,
-                                    content: truncate_utf8(out, 4096),
-                                    tool_kind: None,
-                                    tool_name: Some("tool_output".to_string()),
-                                    tool_input: None,
-                                    is_error: out.contains("exit code")
-                                        && !out.contains("exit code: 0"),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                "compacted" => {
-                    if let Some(msg) = v
-                        .get("payload")
-                        .and_then(|p| p.get("message"))
-                        .and_then(|s| s.as_str())
-                        && !msg.trim().is_empty() {
-                            seq += 1;
-                            events.push(Event {
-                                seq,
-                                role: EventRole::System,
-                                timestamp: ts,
-                                content: format!(
-                                    "[Compacted Context] {}",
-                                    truncate_utf8(msg, 4096)
-                                ),
-                                tool_kind: None,
-                                tool_name: None,
-                                tool_input: None,
-                                is_error: false,
-                            });
-                        }
-                }
-                _ => {}
-            }
-
-            if events.len() >= max_events {
-                break;
-            }
-        }
+        let events =
+            collect_windowed_events(open_maybe_zst(path)?, max_events, parse_codex_rollout_line);
 
         let mut updated_session = session.clone();
         if updated_session.message_count == 0 {
@@ -441,6 +312,122 @@ impl SessionAdapter for CodexAdapter {
         }
         Ok(truncate_utf8(&buf, max_bytes))
     }
+}
+
+/// Map one rollout JSONL line to UCF events.
+fn parse_codex_rollout_line(line: &str, out: &mut Vec<Event>) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+        let ts = v
+            .get("timestamp")
+            .and_then(|s| s.as_str())
+            .and_then(parse_timestamp_ms);
+
+        match typ {
+            "response_item" => {
+                let Some(payload) = v.get("payload") else {
+                    return;
+                };
+                let ptype = payload.get("type").and_then(|s| s.as_str()).unwrap_or("");
+                match ptype {
+                    "message" => {
+                        let role_str = payload.get("role").and_then(|s| s.as_str()).unwrap_or("");
+                        if role_str == "developer" || role_str == "system" {
+                            return;
+                        }
+                        let role = if role_str == "user" {
+                            EventRole::User
+                        } else {
+                            EventRole::Assistant
+                        };
+                        let text = extract_codex_message_content(payload.get("content"));
+                        if role == EventRole::User && is_codex_injected_system_message(&text) {
+                            return;
+                        }
+                        if !text.trim().is_empty() {
+                            out.push(Event {
+                                seq: 0,
+                                role,
+                                timestamp: ts,
+                                content: truncate_utf8(&text, MAX_EVENT_CONTENT_BYTES),
+                                tool_kind: None,
+                                tool_name: None,
+                                tool_input: None,
+                                is_error: false,
+                            });
+                        }
+                    }
+                    "custom_tool_call" | "function_call" => {
+                        let name = payload
+                            .get("name")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        let raw_input = payload
+                            .get("input")
+                            .or_else(|| payload.get("arguments"))
+                            .map(|val| match val {
+                                Value::String(s) => s.clone(),
+                                other => other.to_string(),
+                            });
+                        out.push(Event {
+                            seq: 0,
+                            role: EventRole::Tool,
+                            timestamp: ts,
+                            content: format!("Call `{name}`"),
+                            tool_kind: Some(ToolKind::classify(&name)),
+                            tool_name: Some(name),
+                            tool_input: raw_input.map(|s| truncate_utf8(&s, 2048)),
+                            is_error: false,
+                        });
+                    }
+                    "custom_tool_call_output" | "function_call_output" => {
+                        let output = payload
+                            .get("output")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("");
+                        if !output.trim().is_empty() {
+                            out.push(Event {
+                                seq: 0,
+                                role: EventRole::Tool,
+                                timestamp: ts,
+                                content: truncate_utf8(output, 4096),
+                                tool_kind: None,
+                                tool_name: Some("tool_output".to_string()),
+                                tool_input: None,
+                                is_error: output.contains("exit code")
+                                    && !output.contains("exit code: 0"),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "compacted" => {
+                if let Some(msg) = v
+                    .get("payload")
+                    .and_then(|p| p.get("message"))
+                    .and_then(|s| s.as_str())
+                    && !msg.trim().is_empty() {
+                        out.push(Event {
+                            seq: 0,
+                            role: EventRole::System,
+                            timestamp: ts,
+                            content: format!(
+                                "[Compacted Context] {}",
+                                truncate_utf8(msg, 4096)
+                            ),
+                            tool_kind: None,
+                            tool_name: None,
+                            tool_input: None,
+                            is_error: false,
+                        });
+                    }
+            }
+            _ => {}
+        }
 }
 
 fn resolve_codex_rollout_path(root_dir: &Path, raw: &str) -> PathBuf {
@@ -669,6 +656,42 @@ mod tests {
         let fts = adapter.extract_fts_body(&sessions[0], 4096).unwrap();
         assert!(fts.contains("zstd decompression"));
         assert!(fts.contains("streaming support"));
+    }
+
+    #[test]
+    fn test_long_rollout_keeps_latest_messages() {
+        let dir = tempdir().unwrap();
+        let day = dir.path().join("sessions").join("2026").join("12").join("01");
+        fs::create_dir_all(&day).unwrap();
+        let mut lines = vec![
+            r#"{"timestamp":"2026-12-01T10:00:00Z","type":"session_meta","payload":{"id":"long-1","cwd":"/Users/demo/app"}}"#.to_string(),
+        ];
+        let msg = |role: &str, kind: &str, text: &str| {
+            serde_json::json!({
+                "timestamp": "2026-12-01T10:00:01Z", "type": "response_item",
+                "payload": { "type": "message", "role": role, "content": [{ "type": kind, "text": text }] }
+            })
+            .to_string()
+        };
+        lines.push(msg("user", "input_text", "Original goal: speed up the indexer"));
+        for i in 0..4000 {
+            lines.push(msg("assistant", "output_text", &format!("step {i}")));
+            lines.push(r#"{"timestamp":"2026-12-01T10:00:02Z","type":"event_msg","payload":{"type":"token_count"}}"#.to_string());
+        }
+        lines.push(msg("user", "input_text", "Now profile the zstd path"));
+        fs::write(
+            day.join("rollout-2026-12-01T10-00-00-long-1.jsonl"),
+            lines.join("\n") + "\n",
+        )
+        .unwrap();
+
+        let adapter = CodexAdapter::new(dir.path().to_path_buf());
+        let sessions = adapter.discover_sessions().unwrap();
+        let detail = adapter.load_detail(&sessions[0], 400).unwrap();
+        assert_eq!(detail.events.len(), 401);
+        assert!(detail.events[0].content.starts_with("Original goal"));
+        assert_eq!(detail.events.last().unwrap().content, "Now profile the zstd path");
+        assert!(detail.events.iter().any(|e| e.content == "step 3999"));
     }
 
     #[test]

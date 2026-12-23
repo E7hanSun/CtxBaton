@@ -13,7 +13,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde_json::Value;
 
 use crate::adapters::{
-    file_fingerprint, open_maybe_zst, parse_timestamp_ms, AdapterError, SessionAdapter,
+    collect_windowed_events, file_fingerprint, open_maybe_zst, parse_timestamp_ms, AdapterError, SessionAdapter,
     MAX_EVENT_CONTENT_BYTES,
 };
 use crate::ucf::{
@@ -254,130 +254,11 @@ impl SessionAdapter for AntigravityAdapter {
         max_events: usize,
     ) -> Result<SessionDetail, AdapterError> {
         let path = Path::new(&session.source_path);
-        let mut events = Vec::new();
-        let mut seq = 0u32;
-
-        if path.is_file() {
-            let reader = open_maybe_zst(path)?;
-            for line in reader.lines().map_while(Result::ok) {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-                    continue;
-                };
-                let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
-                let ts = v
-                    .get("created_at")
-                    .and_then(|s| s.as_str())
-                    .and_then(parse_timestamp_ms);
-
-                match typ {
-                    "USER_INPUT" => {
-                        let raw = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
-                        let content = clean_antigravity_user_text(raw);
-                        if !content.is_empty() {
-                            seq += 1;
-                            events.push(Event {
-                                seq,
-                                role: EventRole::User,
-                                timestamp: ts,
-                                content: truncate_utf8(&content, MAX_EVENT_CONTENT_BYTES),
-                                tool_kind: None,
-                                tool_name: None,
-                                tool_input: None,
-                                is_error: false,
-                            });
-                        }
-                    }
-                    "PLANNER_RESPONSE" => {
-                        if let Some(content) = v.get("content").and_then(|s| s.as_str())
-                            && !content.trim().is_empty() {
-                                seq += 1;
-                                events.push(Event {
-                                    seq,
-                                    role: EventRole::Assistant,
-                                    timestamp: ts,
-                                    content: truncate_utf8(content, MAX_EVENT_CONTENT_BYTES),
-                                    tool_kind: None,
-                                    tool_name: None,
-                                    tool_input: None,
-                                    is_error: false,
-                                });
-                            }
-                        if let Some(tool_calls) = v.get("tool_calls").and_then(|a| a.as_array()) {
-                            for tc in tool_calls {
-                                let name = tc
-                                    .get("name")
-                                    .and_then(|s| s.as_str())
-                                    .unwrap_or("tool")
-                                    .to_string();
-                                let args = tc
-                                    .get("args")
-                                    .map(|a| truncate_utf8(&a.to_string(), 2048));
-                                seq += 1;
-                                events.push(Event {
-                                    seq,
-                                    role: EventRole::Tool,
-                                    timestamp: ts,
-                                    content: format!("Call `{name}`"),
-                                    tool_kind: Some(ToolKind::classify(&name)),
-                                    tool_name: Some(name),
-                                    tool_input: args,
-                                    is_error: false,
-                                });
-                            }
-                        }
-                    }
-                    "GENERIC" => {
-                        let exit_code = v.get("exit_code").and_then(|n| n.as_i64());
-                        let err = v.get("error").and_then(|s| s.as_str());
-                        let content = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
-                        let is_error = err.is_some() || exit_code.map(|c| c != 0).unwrap_or(false);
-                        let body = if let Some(e) = err {
-                            format!("Error: {e}\n{content}")
-                        } else {
-                            content.to_string()
-                        };
-                        if !body.trim().is_empty() {
-                            seq += 1;
-                            events.push(Event {
-                                seq,
-                                role: EventRole::Tool,
-                                timestamp: ts,
-                                content: truncate_utf8(&body, 4096),
-                                tool_kind: None,
-                                tool_name: Some("tool_output".to_string()),
-                                tool_input: None,
-                                is_error,
-                            });
-                        }
-                    }
-                    "ERROR_MESSAGE" => {
-                        let content = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
-                        if !content.trim().is_empty() {
-                            seq += 1;
-                            events.push(Event {
-                                seq,
-                                role: EventRole::System,
-                                timestamp: ts,
-                                content: truncate_utf8(content, 4096),
-                                tool_kind: None,
-                                tool_name: None,
-                                tool_input: None,
-                                is_error: true,
-                            });
-                        }
-                    }
-                    _ => {}
-                }
-
-                if events.len() >= max_events {
-                    break;
-                }
-            }
-        }
+        let events = if path.is_file() {
+            collect_windowed_events(open_maybe_zst(path)?, max_events, parse_antigravity_line)
+        } else {
+            Vec::new()
+        };
 
         let artifacts = self.discover_artifacts(&session.native_id);
         Ok(SessionDetail {
@@ -438,6 +319,113 @@ impl SessionAdapter for AntigravityAdapter {
         }
         Ok(truncate_utf8(&buf, max_bytes))
     }
+}
+
+/// Map one `transcript.jsonl` line to UCF events.
+fn parse_antigravity_line(line: &str, out: &mut Vec<Event>) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+        let ts = v
+            .get("created_at")
+            .and_then(|s| s.as_str())
+            .and_then(parse_timestamp_ms);
+
+        match typ {
+            "USER_INPUT" => {
+                let raw = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
+                let content = clean_antigravity_user_text(raw);
+                if !content.is_empty() {
+                    out.push(Event {
+                        seq: 0,
+                        role: EventRole::User,
+                        timestamp: ts,
+                        content: truncate_utf8(&content, MAX_EVENT_CONTENT_BYTES),
+                        tool_kind: None,
+                        tool_name: None,
+                        tool_input: None,
+                        is_error: false,
+                    });
+                }
+            }
+            "PLANNER_RESPONSE" => {
+                if let Some(content) = v.get("content").and_then(|s| s.as_str())
+                    && !content.trim().is_empty() {
+                        out.push(Event {
+                            seq: 0,
+                            role: EventRole::Assistant,
+                            timestamp: ts,
+                            content: truncate_utf8(content, MAX_EVENT_CONTENT_BYTES),
+                            tool_kind: None,
+                            tool_name: None,
+                            tool_input: None,
+                            is_error: false,
+                        });
+                    }
+                if let Some(tool_calls) = v.get("tool_calls").and_then(|a| a.as_array()) {
+                    for tc in tool_calls {
+                        let name = tc
+                            .get("name")
+                            .and_then(|s| s.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        let args = tc
+                            .get("args")
+                            .map(|a| truncate_utf8(&a.to_string(), 2048));
+                        out.push(Event {
+                            seq: 0,
+                            role: EventRole::Tool,
+                            timestamp: ts,
+                            content: format!("Call `{name}`"),
+                            tool_kind: Some(ToolKind::classify(&name)),
+                            tool_name: Some(name),
+                            tool_input: args,
+                            is_error: false,
+                        });
+                    }
+                }
+            }
+            "GENERIC" => {
+                let exit_code = v.get("exit_code").and_then(|n| n.as_i64());
+                let err = v.get("error").and_then(|s| s.as_str());
+                let content = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
+                let is_error = err.is_some() || exit_code.map(|c| c != 0).unwrap_or(false);
+                let body = if let Some(e) = err {
+                    format!("Error: {e}\n{content}")
+                } else {
+                    content.to_string()
+                };
+                if !body.trim().is_empty() {
+                    out.push(Event {
+                        seq: 0,
+                        role: EventRole::Tool,
+                        timestamp: ts,
+                        content: truncate_utf8(&body, 4096),
+                        tool_kind: None,
+                        tool_name: Some("tool_output".to_string()),
+                        tool_input: None,
+                        is_error,
+                    });
+                }
+            }
+            "ERROR_MESSAGE" => {
+                let content = v.get("content").and_then(|s| s.as_str()).unwrap_or("");
+                if !content.trim().is_empty() {
+                    out.push(Event {
+                        seq: 0,
+                        role: EventRole::System,
+                        timestamp: ts,
+                        content: truncate_utf8(content, 4096),
+                        tool_kind: None,
+                        tool_name: None,
+                        tool_input: None,
+                        is_error: true,
+                    });
+                }
+            }
+            _ => {}
+        }
 }
 
 fn quick_scan_transcript(path: &Path) -> (Option<String>, Option<String>, u64, Option<i64>, u32) {
@@ -629,6 +617,36 @@ mod tests {
             detail.artifacts[0].summary.as_deref(),
             Some("Phase 1 implementation plan")
         );
+    }
+
+    #[test]
+    fn test_long_transcript_keeps_latest_steps() {
+        let dir = tempdir().unwrap();
+        let conv = dir.path().join("brain").join("conv-long");
+        let logs = conv.join(".system_generated").join("logs");
+        fs::create_dir_all(&logs).unwrap();
+        let mut lines = vec![
+            r#"{"type":"USER_INPUT","created_at":"2026-12-01T10:00:00Z","content":"<USER_REQUEST>Original goal: redesign onboarding</USER_REQUEST>"}"#.to_string(),
+        ];
+        for i in 0..900 {
+            lines.push(
+                serde_json::json!({ "type": "PLANNER_RESPONSE", "created_at": "2026-12-01T10:00:01Z", "content": format!("step {i}") })
+                    .to_string(),
+            );
+        }
+        lines.push(r#"{"type":"ERROR_MESSAGE","created_at":"2026-12-01T11:00:00Z","content":"build failed: missing asset"}"#.to_string());
+        let transcript = AntigravityAdapter::new(dir.path().to_path_buf()).transcript_path("conv-long");
+        fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+        fs::write(&transcript, lines.join("\n") + "\n").unwrap();
+
+        let adapter = AntigravityAdapter::new(dir.path().to_path_buf());
+        let sessions = adapter.discover_sessions().unwrap();
+        let detail = adapter.load_detail(&sessions[0], 400).unwrap();
+        assert_eq!(detail.events.len(), 401);
+        assert!(detail.events[0].content.contains("Original goal"));
+        let last = detail.events.last().unwrap();
+        assert_eq!(last.content, "build failed: missing asset");
+        assert!(last.is_error);
     }
 
     #[test]
