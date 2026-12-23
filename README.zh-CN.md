@@ -9,11 +9,12 @@
   </p>
 
   <p>
+    <a href="https://github.com/E7hanSun/CtxBaton/actions/workflows/ci.yml"><img src="https://github.com/E7hanSun/CtxBaton/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+    <a href="https://github.com/E7hanSun/CtxBaton/releases/latest"><img src="https://img.shields.io/github/v/release/E7hanSun/CtxBaton?label=Release" alt="Latest Release" /></a>
     <img src="https://img.shields.io/badge/Tauri-2.x-24C8DB?logo=tauri&logoColor=white" alt="Tauri 2" />
-    <img src="https://img.shields.io/badge/Rust-Edition%202021-000000?logo=rust&logoColor=white" alt="Rust" />
-    <img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" />
+    <img src="https://img.shields.io/badge/Rust-Edition%202024-000000?logo=rust&logoColor=white" alt="Rust" />
     <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows-111111" alt="macOS & Windows" />
-    <img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" />
+    <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-green" alt="MIT License" /></a>
   </p>
 </div>
 
@@ -74,6 +75,14 @@ flowchart LR
 ---
 
 ## 快速开始
+
+### 直接下载安装包
+
+前往 [GitHub Releases](https://github.com/E7hanSun/CtxBaton/releases/latest) 下载正式版（或通过 [Preview](https://github.com/E7hanSun/CtxBaton/releases/tag/preview) 尝鲜最新 `main` 构建）：
+
+- **macOS（Apple Silicon / Intel）**：下载对应芯片的 `.dmg`，将 **CtxBaton.app** 拖入 `/Applications`。
+  - 未公证版本首次打开若提示「已损坏」或受 Gatekeeper 隔离，执行一次解除隔离即可：`xattr -dr com.apple.quarantine /Applications/CtxBaton.app`
+- **Windows（x64）**：下载并运行 `CtxBaton_*_x64-setup.exe`（或 `.msi`）。
 
 ### 环境要求
 
