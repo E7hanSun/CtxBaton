@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowLeft, Check, Download, RefreshCw, Save } from "lucide-react";
 import { api } from "../lib/api";
+import { isMacOS } from "../lib/platform";
 import { useI18n, type Locale } from "../i18n";
 import type { ThemeMode } from "../lib/theme";
 import type {
@@ -294,7 +295,7 @@ export function SettingsView({
                 <div>
                   <div className="text-[var(--label)]">{t("autostartLabel")}</div>
                   <div className="text-[11px] text-[var(--label-3)] mt-0.5">
-                    {t("autostartHint")}
+                    {isMacOS() ? t("autostartHint") : t("autostartHintWin")}
                   </div>
                 </div>
                 <button
@@ -479,28 +480,30 @@ export function SettingsView({
                 </select>
               </div>
 
-              <div>
-                <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
-                  {t("terminalLabel")}
-                </label>
-                <select
-                  value={settings.launcher.terminal}
-                  onChange={(e) =>
-                    setSettings((p) => ({
-                      ...p,
-                      launcher: {
-                        ...p.launcher,
-                        terminal: e.target.value as TerminalPreference,
-                      },
-                    }))
-                  }
-                  className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-2 text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
-                >
-                  <option value="auto">{t("terminalAuto")}</option>
-                  <option value="iterm">{t("terminalIterm")}</option>
-                  <option value="terminal">{t("terminalApple")}</option>
-                </select>
-              </div>
+              {isMacOS() && (
+                <div>
+                  <label className="block text-[11.5px] text-[var(--label-2)] mb-1">
+                    {t("terminalLabel")}
+                  </label>
+                  <select
+                    value={settings.launcher.terminal}
+                    onChange={(e) =>
+                      setSettings((p) => ({
+                        ...p,
+                        launcher: {
+                          ...p.launcher,
+                          terminal: e.target.value as TerminalPreference,
+                        },
+                      }))
+                    }
+                    className="w-full rounded-[8px] border border-[var(--separator)] bg-[var(--bg)] px-3 py-2 text-[var(--label)] focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    <option value="auto">{t("terminalAuto")}</option>
+                    <option value="iterm">{t("terminalIterm")}</option>
+                    <option value="terminal">{t("terminalApple")}</option>
+                  </select>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 gap-3">
                 <div>

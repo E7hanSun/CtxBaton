@@ -31,6 +31,6 @@ export function basename(
 ): string {
   if (!path) return emptyLabel;
   if (path === SCRATCHPAD_WORKSPACE_ID) return scratchpadLabel;
-  const parts = path.replace(/\/+$/, "").split("/");
+  const parts = path.replace(/[\\/]+$/, "").split(/[\\/]/);
   return parts[parts.length - 1] || path;
 }

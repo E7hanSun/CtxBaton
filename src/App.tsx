@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { RefreshCw } from "lucide-react";
 import { api } from "./lib/api";
+import { isMacOS } from "./lib/platform";
 import { applyThemeMode, loadThemeMode, type ThemeMode } from "./lib/theme";
 import {
   createTranslator,
@@ -157,10 +158,12 @@ function App() {
   return (
     <I18nContext.Provider value={i18nValue}>
       <div className="flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg)] text-[var(--label)] select-none">
-        {/* Clean macOS Overlay Navigation Bar (52px) — explicit text tabs, zero mystery icons */}
+        {/* Clean Navigation Bar (52px) — macOS traffic-light padding on macOS only */}
         <header
           data-tauri-drag-region
-          className="flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-[var(--separator)] bg-[var(--glass-bg)] backdrop-blur-xl pl-[80px] pr-4"
+          className={`flex h-[52px] shrink-0 items-center justify-between gap-4 border-b border-[var(--separator)] bg-[var(--glass-bg)] backdrop-blur-xl ${
+            isMacOS() ? "pl-[80px]" : "pl-4"
+          } pr-4`}
         >
           <div className="inline-flex items-center rounded-[9px] bg-[var(--fill-2)] p-0.5 text-[12.5px] font-medium">
             {navItems.map((item) => {
