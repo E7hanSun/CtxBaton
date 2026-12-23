@@ -78,6 +78,14 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Show toolchain
+        run: |
+          rustc -V
+          cargo -V
+          node -v
+          pnpm -v
+          xcodebuild -version
+
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
