@@ -10,14 +10,26 @@
 use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 
+use serde::Deserialize;
 use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::adapters::{
-    file_fingerprint, open_maybe_zst, parse_timestamp_ms, AdapterError, DiscoveredSession,
-    SessionAdapter, MAX_EVENT_CONTENT_BYTES,
+    collect_windowed_events, file_fingerprint, fts_body_from_events, lossy_lines, open_maybe_zst,
+    parse_timestamp_ms, window_events, AdapterError, DiscoveredSession, SessionAdapter,
+    MAX_EVENT_CONTENT_BYTES,
 };
+
+/// Parsed metadata per session file, keyed by path and reused while the file's
+/// `(mtime, size)` fingerprint is unchanged, so every sync only re-reads files that changed.
+type MetaCache = HashMap<PathBuf, ((i64, u64), Option<Session>)>;
+
+fn meta_cache() -> &'static Mutex<MetaCache> {
+    static CACHE: OnceLock<Mutex<MetaCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 const MAX_HISTORY_FALLBACK_SESSIONS: usize = 200;
 use crate::ucf::{
@@ -58,6 +70,7 @@ impl ClaudeCodeAdapter {
         }
 
         let mut sessions = Vec::new();
+        let mut seen: HashSet<PathBuf> = HashSet::new();
         for entry in WalkDir::new(&proj_dir)
             .max_depth(4)
             .into_iter()
@@ -70,9 +83,29 @@ impl ClaudeCodeAdapter {
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
-            if let Ok(Some(session)) = self.parse_session_metadata(path) {
+            seen.insert(path.to_path_buf());
+
+            let fingerprint = file_fingerprint(path);
+            let cached = meta_cache()
+                .lock()
+                .ok()
+                .and_then(|c| c.get(path).filter(|(fp, _)| *fp == fingerprint).cloned());
+            let parsed = match cached {
+                Some((_, session)) => session,
+                None => {
+                    let session = self.parse_session_metadata(path).ok().flatten();
+                    if let Ok(mut c) = meta_cache().lock() {
+                        c.insert(path.to_path_buf(), (fingerprint, session.clone()));
+                    }
+                    session
+                }
+            };
+            if let Some(session) = parsed {
                 sessions.push(session);
             }
+        }
+        if let Ok(mut c) = meta_cache().lock() {
+            c.retain(|p, _| !p.starts_with(&proj_dir) || seen.contains(p));
         }
         sessions
     }
@@ -111,7 +144,7 @@ impl ClaudeCodeAdapter {
         let mut token_estimate: u64 = 0;
         let mut message_count: u32 = 0;
 
-        for line in reader.lines().take(2000).flatten() {
+        for line in lossy_lines(reader) {
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -149,6 +182,13 @@ impl ClaudeCodeAdapter {
                     if let Some(sum) = v.get("summary").and_then(|s| s.as_str())
                         && !sum.trim().is_empty() {
                             summary_title = Some(sum.trim().to_string());
+                        }
+                }
+                // Newer Claude Code versions record the generated title here; the latest wins.
+                "ai-title" => {
+                    if let Some(title) = v.get("aiTitle").and_then(|s| s.as_str())
+                        && !title.trim().is_empty() {
+                            summary_title = Some(title.trim().to_string());
                         }
                 }
                 "user" => {
@@ -448,178 +488,19 @@ impl SessionAdapter for ClaudeCodeAdapter {
                     tool_input: None,
                     is_error: false,
                 });
-                if events.len() >= max_events {
-                    break;
-                }
             }
             return Ok(SessionDetail {
                 session: session.clone(),
-                events,
+                events: window_events(events, max_events),
                 artifacts: Vec::new(),
             });
         }
 
-        let reader = open_maybe_zst(Path::new(&session.source_path))?;
-        let mut events = Vec::new();
-        let mut seq = 0u32;
-
-        for line in reader.lines().map_while(Result::ok) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let Ok(v) = serde_json::from_str::<Value>(trimmed) else {
-                continue;
-            };
-            if v.get("isSidechain").and_then(|b| b.as_bool()).unwrap_or(false) {
-                continue;
-            }
-
-            let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
-            let ts = v
-                .get("timestamp")
-                .and_then(|s| s.as_str())
-                .and_then(parse_timestamp_ms);
-
-            match typ {
-                "user" => {
-                    if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
-                        if let Some(s) = content.as_str() {
-                            let cleaned = strip_claude_internal_tags(s);
-                            if !cleaned.is_empty() {
-                                seq += 1;
-                                events.push(Event {
-                                    seq,
-                                    role: EventRole::User,
-                                    timestamp: ts,
-                                    content: truncate_utf8(&cleaned, MAX_EVENT_CONTENT_BYTES),
-                                    tool_kind: None,
-                                    tool_name: None,
-                                    tool_input: None,
-                                    is_error: false,
-                                });
-                            }
-                        } else if let Some(arr) = content.as_array() {
-                            for blk in arr {
-                                let btype = blk.get("type").and_then(|s| s.as_str()).unwrap_or("");
-                                match btype {
-                                    "text" => {
-                                        if let Some(txt) = blk.get("text").and_then(|s| s.as_str()) {
-                                            let cleaned = strip_claude_internal_tags(txt);
-                                            if !cleaned.is_empty() {
-                                                seq += 1;
-                                                events.push(Event {
-                                                    seq,
-                                                    role: EventRole::User,
-                                                    timestamp: ts,
-                                                    content: truncate_utf8(&cleaned, MAX_EVENT_CONTENT_BYTES),
-                                                    tool_kind: None,
-                                                    tool_name: None,
-                                                    tool_input: None,
-                                                    is_error: false,
-                                                });
-                                            }
-                                        }
-                                    }
-                                    "tool_result" => {
-                                        let is_err = blk
-                                            .get("is_error")
-                                            .and_then(|b| b.as_bool())
-                                            .unwrap_or(false);
-                                        let body = extract_value_text(blk.get("content"));
-                                        if !body.trim().is_empty() {
-                                            seq += 1;
-                                            events.push(Event {
-                                                seq,
-                                                role: EventRole::Tool,
-                                                timestamp: ts,
-                                                content: truncate_utf8(&body, MAX_EVENT_CONTENT_BYTES),
-                                                tool_kind: None,
-                                                tool_name: Some("tool_result".to_string()),
-                                                tool_input: None,
-                                                is_error: is_err,
-                                            });
-                                        }
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                    }
-                }
-                "assistant" => {
-                    if let Some(arr) = v
-                        .get("message")
-                        .and_then(|m| m.get("content"))
-                        .and_then(|c| c.as_array())
-                    {
-                        for blk in arr {
-                            let btype = blk.get("type").and_then(|s| s.as_str()).unwrap_or("");
-                            match btype {
-                                "text" => {
-                                    if let Some(txt) = blk.get("text").and_then(|s| s.as_str())
-                                        && !txt.trim().is_empty() {
-                                            seq += 1;
-                                            events.push(Event {
-                                                seq,
-                                                role: EventRole::Assistant,
-                                                timestamp: ts,
-                                                content: truncate_utf8(txt, MAX_EVENT_CONTENT_BYTES),
-                                                tool_kind: None,
-                                                tool_name: None,
-                                                tool_input: None,
-                                                is_error: false,
-                                            });
-                                        }
-                                }
-                                "tool_use" => {
-                                    let name = blk
-                                        .get("name")
-                                        .and_then(|s| s.as_str())
-                                        .unwrap_or("tool")
-                                        .to_string();
-                                    let input_str = blk
-                                        .get("input")
-                                        .map(|i| truncate_utf8(&i.to_string(), 2048));
-                                    seq += 1;
-                                    events.push(Event {
-                                        seq,
-                                        role: EventRole::Tool,
-                                        timestamp: ts,
-                                        content: format!("Call tool `{name}`"),
-                                        tool_kind: Some(ToolKind::classify(&name)),
-                                        tool_name: Some(name),
-                                        tool_input: input_str,
-                                        is_error: false,
-                                    });
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-                "summary" => {
-                    if let Some(sum) = v.get("summary").and_then(|s| s.as_str()) {
-                        seq += 1;
-                        events.push(Event {
-                            seq,
-                            role: EventRole::System,
-                            timestamp: ts,
-                            content: format!("[Summary] {sum}"),
-                            tool_kind: None,
-                            tool_name: None,
-                            tool_input: None,
-                            is_error: false,
-                        });
-                    }
-                }
-                _ => {}
-            }
-
-            if events.len() >= max_events {
-                break;
-            }
-        }
+        let source = Path::new(&session.source_path);
+        let abandoned = find_abandoned_branches(source);
+        let events = collect_windowed_events(open_maybe_zst(source)?, max_events, |line, out| {
+            parse_cc_line(line, &abandoned, out)
+        });
 
         let artifacts = self.discover_memory_artifacts(session);
         Ok(SessionDetail {
@@ -635,18 +516,265 @@ impl SessionAdapter for ClaudeCodeAdapter {
         max_bytes: usize,
     ) -> Result<String, AdapterError> {
         let detail = self.load_detail(session, 160)?;
-        let mut buf = String::new();
-        for ev in detail.events {
-            if buf.len() >= max_bytes {
-                break;
+        Ok(fts_body_from_events(&detail.events, max_bytes))
+    }
+}
+
+/// Map one session JSONL line to UCF events, skipping sidechains and abandoned branches.
+fn parse_cc_line(line: &str, abandoned: &HashSet<String>, out: &mut Vec<Event>) {
+        let Ok(v) = serde_json::from_str::<Value>(line) else {
+            return;
+        };
+        if v.get("isSidechain").and_then(|b| b.as_bool()).unwrap_or(false) {
+            return;
+        }
+        if let Some(id) = v.get("uuid").and_then(|s| s.as_str())
+            && abandoned.contains(id)
+        {
+            return;
+        }
+
+        let typ = v.get("type").and_then(|s| s.as_str()).unwrap_or("");
+        let ts = v
+            .get("timestamp")
+            .and_then(|s| s.as_str())
+            .and_then(parse_timestamp_ms);
+
+        match typ {
+            "user" => {
+                if let Some(content) = v.get("message").and_then(|m| m.get("content")) {
+                    if let Some(s) = content.as_str() {
+                        let cleaned = strip_claude_internal_tags(s);
+                        if !cleaned.is_empty() {
+                            out.push(Event {
+                                seq: 0,
+                                role: EventRole::User,
+                                timestamp: ts,
+                                content: truncate_utf8(&cleaned, MAX_EVENT_CONTENT_BYTES),
+                                tool_kind: None,
+                                tool_name: None,
+                                tool_input: None,
+                                is_error: false,
+                            });
+                        }
+                    } else if let Some(arr) = content.as_array() {
+                        for blk in arr {
+                            let btype = blk.get("type").and_then(|s| s.as_str()).unwrap_or("");
+                            match btype {
+                                "text" => {
+                                    if let Some(txt) = blk.get("text").and_then(|s| s.as_str()) {
+                                        let cleaned = strip_claude_internal_tags(txt);
+                                        if !cleaned.is_empty() {
+                                            out.push(Event {
+                                                seq: 0,
+                                                role: EventRole::User,
+                                                timestamp: ts,
+                                                content: truncate_utf8(&cleaned, MAX_EVENT_CONTENT_BYTES),
+                                                tool_kind: None,
+                                                tool_name: None,
+                                                tool_input: None,
+                                                is_error: false,
+                                            });
+                                        }
+                                    }
+                                }
+                                "tool_result" => {
+                                    let is_err = blk
+                                        .get("is_error")
+                                        .and_then(|b| b.as_bool())
+                                        .unwrap_or(false);
+                                    let body = extract_value_text(blk.get("content"));
+                                    if !body.trim().is_empty() {
+                                        out.push(Event {
+                                            seq: 0,
+                                            role: EventRole::Tool,
+                                            timestamp: ts,
+                                            content: truncate_utf8(&body, MAX_EVENT_CONTENT_BYTES),
+                                            tool_kind: None,
+                                            tool_name: Some("tool_result".to_string()),
+                                            tool_input: None,
+                                            is_error: is_err,
+                                        });
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
             }
-            if !ev.content.is_empty() {
-                buf.push_str(&truncate_utf8(&ev.content, 2048));
-                buf.push('\n');
+            "assistant" => {
+                if let Some(arr) = v
+                    .get("message")
+                    .and_then(|m| m.get("content"))
+                    .and_then(|c| c.as_array())
+                {
+                    for blk in arr {
+                        let btype = blk.get("type").and_then(|s| s.as_str()).unwrap_or("");
+                        match btype {
+                            "text" => {
+                                if let Some(txt) = blk.get("text").and_then(|s| s.as_str())
+                                    && !txt.trim().is_empty() {
+                                        out.push(Event {
+                                            seq: 0,
+                                            role: EventRole::Assistant,
+                                            timestamp: ts,
+                                            content: truncate_utf8(txt, MAX_EVENT_CONTENT_BYTES),
+                                            tool_kind: None,
+                                            tool_name: None,
+                                            tool_input: None,
+                                            is_error: false,
+                                        });
+                                    }
+                            }
+                            "tool_use" => {
+                                let name = blk
+                                    .get("name")
+                                    .and_then(|s| s.as_str())
+                                    .unwrap_or("tool")
+                                    .to_string();
+                                let input_str = blk
+                                    .get("input")
+                                    .map(|i| truncate_utf8(&i.to_string(), 2048));
+                                out.push(Event {
+                                    seq: 0,
+                                    role: EventRole::Tool,
+                                    timestamp: ts,
+                                    content: format!("Call tool `{name}`"),
+                                    tool_kind: Some(ToolKind::classify(&name)),
+                                    tool_name: Some(name),
+                                    tool_input: input_str,
+                                    is_error: false,
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            "summary" => {
+                if let Some(sum) = v.get("summary").and_then(|s| s.as_str()) {
+                    out.push(Event {
+                        seq: 0,
+                        role: EventRole::System,
+                        timestamp: ts,
+                        content: format!("[Summary] {sum}"),
+                        tool_kind: None,
+                        tool_name: None,
+                        tool_input: None,
+                        is_error: false,
+                    });
+                }
+            }
+            _ => {}
+        }
+}
+
+#[derive(Deserialize)]
+struct LinkRow {
+    uuid: Option<String>,
+    #[serde(rename = "parentUuid")]
+    parent_uuid: Option<String>,
+    #[serde(rename = "isSidechain", default)]
+    is_sidechain: bool,
+    #[serde(rename = "type", default)]
+    typ: String,
+}
+
+/// Find entries on branches the user abandoned by rewinding or editing an earlier prompt.
+///
+/// Entries form a tree through `uuid` / `parentUuid`, but a fork is not always a rewind:
+/// parallel tool calls also give one parent several children. So only a sibling branch that
+/// starts with a real user prompt (not a tool result) and does not lead to the session's
+/// latest message is treated as abandoned; everything else is kept.
+fn find_abandoned_branches(path: &Path) -> HashSet<String> {
+    struct Node {
+        parent: Option<String>,
+        is_prompt: bool,
+    }
+    let Ok(mut reader) = open_maybe_zst(path) else {
+        return HashSet::new();
+    };
+
+    let mut nodes: HashMap<String, Node> = HashMap::new();
+    let mut children: HashMap<String, Vec<String>> = HashMap::new();
+    let mut leaf: Option<String> = None;
+    let mut dialog_count = 0usize;
+    let mut raw = Vec::new();
+    loop {
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {}
+        }
+        let line = String::from_utf8_lossy(&raw);
+        if !line.contains("\"parentUuid\"") {
+            continue;
+        }
+        let Ok(row) = serde_json::from_str::<LinkRow>(line.trim()) else {
+            continue;
+        };
+        let Some(uuid) = row.uuid else { continue };
+        if row.is_sidechain {
+            continue;
+        }
+        let is_dialog = row.typ == "user" || row.typ == "assistant";
+        if is_dialog {
+            dialog_count += 1;
+            leaf = Some(uuid.clone());
+        }
+        if let Some(parent) = &row.parent_uuid {
+            children.entry(parent.clone()).or_default().push(uuid.clone());
+        }
+        nodes.insert(
+            uuid,
+            Node {
+                parent: row.parent_uuid,
+                is_prompt: row.typ == "user" && !line.contains("\"tool_result\""),
+            },
+        );
+    }
+
+    if !children.values().any(|c| c.len() > 1) {
+        return HashSet::new();
+    }
+
+    // Active path: from the latest user/assistant message back to the root.
+    let mut active: HashSet<&str> = HashSet::new();
+    let mut cursor = leaf.as_deref();
+    while let Some(id) = cursor {
+        if !active.insert(id) {
+            break;
+        }
+        cursor = nodes.get(id).and_then(|n| n.parent.as_deref());
+    }
+
+    let mut stack: Vec<&str> = Vec::new();
+    for siblings in children.values().filter(|c| c.len() > 1) {
+        if !siblings.iter().any(|id| active.contains(id.as_str())) {
+            continue;
+        }
+        for id in siblings {
+            if !active.contains(id.as_str()) && nodes.get(id).is_some_and(|n| n.is_prompt) {
+                stack.push(id);
             }
         }
-        Ok(truncate_utf8(&buf, max_bytes))
     }
+    let mut abandoned: HashSet<String> = HashSet::new();
+    while let Some(id) = stack.pop() {
+        if abandoned.insert(id.to_string())
+            && let Some(kids) = children.get(id)
+        {
+            stack.extend(kids.iter().map(String::as_str));
+        }
+    }
+
+    // If this would discard most of the conversation, the structure is not what we assume.
+    let abandoned_dialog = abandoned.len();
+    if abandoned_dialog * 2 > dialog_count.max(1) {
+        return HashSet::new();
+    }
+    abandoned
 }
 
 fn extract_cc_message_text(v: &Value) -> String {
@@ -661,6 +789,7 @@ fn strip_claude_internal_tags(raw: &str) -> String {
         "ide_opened_file",
         "ide_selection",
         "local-command-stdout",
+        "local-command-caveat",
         "command-message",
     ] {
         let open = format!("<{tag}>");
@@ -742,6 +871,129 @@ mod tests {
         let old = sessions.iter().find(|s| s.native_id == "sess-cc-old").unwrap();
         assert!(old.is_archived);
         assert_eq!(old.workspace_path.as_deref(), Some("/Users/demo/legacy"));
+    }
+
+    fn cc_user(uuid: &str, parent: Option<&str>, text: &str) -> String {
+        serde_json::json!({
+            "type": "user", "uuid": uuid, "parentUuid": parent, "sessionId": "s1",
+            "timestamp": "2026-12-01T10:00:00Z", "cwd": "/Users/demo/app",
+            "message": { "role": "user", "content": text }
+        })
+        .to_string()
+    }
+
+    fn cc_assistant(uuid: &str, parent: &str, block: Value) -> String {
+        serde_json::json!({
+            "type": "assistant", "uuid": uuid, "parentUuid": parent, "sessionId": "s1",
+            "timestamp": "2026-12-01T10:00:01Z",
+            "message": { "role": "assistant", "model": "claude", "content": [block],
+                         "usage": { "input_tokens": 1, "output_tokens": 1 } }
+        })
+        .to_string()
+    }
+
+    fn cc_tool_result(uuid: &str, parent: &str, tool_id: &str, text: &str) -> String {
+        serde_json::json!({
+            "type": "user", "uuid": uuid, "parentUuid": parent, "sessionId": "s1",
+            "timestamp": "2026-12-01T10:00:02Z",
+            "message": { "role": "user", "content": [
+                { "type": "tool_result", "tool_use_id": tool_id, "content": text }
+            ] }
+        })
+        .to_string()
+    }
+
+    fn text(t: &str) -> Value {
+        serde_json::json!({ "type": "text", "text": t })
+    }
+
+    fn tool_use(id: &str) -> Value {
+        serde_json::json!({ "type": "tool_use", "id": id, "name": "Bash", "input": { "command": "ls" } })
+    }
+
+    fn write_session(lines: &[String]) -> (tempfile::TempDir, ClaudeCodeAdapter, PathBuf) {
+        let dir = tempdir().unwrap();
+        let proj = dir.path().join("projects").join("-Users-demo-app");
+        fs::create_dir_all(&proj).unwrap();
+        let file = proj.join("s1.jsonl");
+        fs::write(&file, lines.join("\n") + "\n").unwrap();
+        let adapter = ClaudeCodeAdapter::new(dir.path().to_path_buf());
+        (dir, adapter, file)
+    }
+
+    #[test]
+    fn test_long_session_keeps_latest_events_and_full_metadata() {
+        let mut lines = vec![cc_user("u0", None, "Original goal: migrate auth to RS256")];
+        let mut parent = "u0".to_string();
+        for i in 0..1500 {
+            let a = format!("a{i}");
+            lines.push(cc_assistant(&a, &parent, text(&format!("answer {i}"))));
+            let u = format!("u{}", i + 1);
+            lines.push(cc_user(&u, Some(&a), &format!("follow-up {i}")));
+            parent = u;
+        }
+        lines.push(r#"{"type":"ai-title","aiTitle":"Migrate auth to RS256","sessionId":"s1"}"#.to_string());
+        lines.push(cc_assistant("final", &parent, text("Blocked: token refresh fails with 401")));
+        let (_dir, adapter, file) = write_session(&lines);
+
+        let sessions = adapter.discover_sessions().unwrap();
+        assert_eq!(sessions.len(), 1);
+        // Counted over the whole file, not just its first 2000 lines.
+        assert_eq!(sessions[0].message_count, 3002);
+        assert_eq!(sessions[0].token_estimate, 3002);
+        assert_eq!(sessions[0].title, "Migrate auth to RS256");
+
+        let detail = adapter.load_detail(&sessions[0], 400).unwrap();
+        assert_eq!(detail.events.len(), 401);
+        assert!(detail.events[0].content.starts_with("Original goal"));
+        assert_eq!(
+            detail.events.last().unwrap().content,
+            "Blocked: token refresh fails with 401"
+        );
+        assert!(detail.events.iter().any(|e| e.content == "follow-up 1499"));
+        assert!(!detail.events.iter().any(|e| e.content == "follow-up 700"));
+
+        // The end of the session is searchable, not only its beginning.
+        let body = adapter.extract_fts_body(&sessions[0], 32 * 1024).unwrap();
+        assert!(body.contains("Original goal"));
+        assert!(body.contains("token refresh fails with 401"));
+
+        // Metadata is cached per fingerprint and refreshed when the file grows.
+        let mut more = fs::read_to_string(&file).unwrap();
+        more.push_str(&cc_user("late", Some("final"), "one more"));
+        more.push('\n');
+        fs::write(&file, more).unwrap();
+        assert_eq!(adapter.discover_sessions().unwrap()[0].message_count, 3003);
+    }
+
+    #[test]
+    fn test_rewound_prompt_branch_is_dropped_but_parallel_tools_are_kept() {
+        let lines = vec![
+            cc_user("u1", None, "Add a retry helper"),
+            cc_assistant("a1", "u1", text("Which backoff do you want?")),
+            // First attempt, later rewound and re-asked.
+            cc_user("u2-old", Some("a1"), "Use a fixed 5s delay"),
+            cc_assistant("a2-old", "u2-old", text("Implemented fixed delay")),
+            // The prompt that replaced it: same parent, different branch.
+            cc_user("u2", Some("a1"), "Use exponential backoff"),
+            // Parallel tool calls also fork the tree and must not be treated as a rewind.
+            cc_assistant("a3", "u2", tool_use("t1")),
+            cc_assistant("a4", "a3", tool_use("t2")),
+            cc_tool_result("r1", "a3", "t1", "first tool output"),
+            cc_tool_result("r2", "a4", "t2", "second tool output"),
+            cc_assistant("a5", "r2", text("Exponential backoff is in place")),
+        ];
+        let (_dir, adapter, _file) = write_session(&lines);
+        let sessions = adapter.discover_sessions().unwrap();
+        let detail = adapter.load_detail(&sessions[0], 400).unwrap();
+        let contents: Vec<&str> = detail.events.iter().map(|e| e.content.as_str()).collect();
+
+        assert!(!contents.contains(&"Use a fixed 5s delay"));
+        assert!(!contents.contains(&"Implemented fixed delay"));
+        assert!(contents.contains(&"Use exponential backoff"));
+        assert!(contents.contains(&"first tool output"));
+        assert!(contents.contains(&"second tool output"));
+        assert_eq!(*contents.last().unwrap(), "Exponential backoff is in place");
     }
 
     #[test]
