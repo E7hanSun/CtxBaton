@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in CtxBaton
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS (Apple Silicon)
+        - macOS (Intel)
+        - Windows (x64)
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: CtxBaton Version
+      placeholder: e.g. v0.1.0 or Preview
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: tools
+    attributes:
+      label: Affected Tools
+      options:
+        - label: Claude Code / Claude Desktop
+        - label: OpenAI Codex
+        - label: Google Antigravity
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Describe the issue clearly, along with steps to reproduce.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or Screenshots (optional)
+      description: Please remove any API keys, tokens, or private paths before attaching.

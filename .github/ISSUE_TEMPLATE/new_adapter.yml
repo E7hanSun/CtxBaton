@@ -1,0 +1,32 @@
+name: New IDE Adapter Request
+description: Request or propose support for another AI IDE or CLI coding agent
+labels: ["enhancement"]
+body:
+  - type: input
+    id: tool_name
+    attributes:
+      label: IDE / Agent Name
+      placeholder: e.g. Cursor, Gemini CLI, OpenCode, Windsurf
+    validations:
+      required: true
+
+  - type: textarea
+    id: storage
+    attributes:
+      label: Local Session Storage Format
+      description: Where does this tool store conversations locally (paths, SQLite/JSONL/Markdown format)?
+    validations:
+      required: true
+
+  - type: textarea
+    id: launch
+    attributes:
+      label: Official Launch / Handoff Mechanism
+      description: Does it support a CLI flag, URL scheme, or local API for opening a workspace or new session?
+
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would like to submit a PR implementing this adapter
