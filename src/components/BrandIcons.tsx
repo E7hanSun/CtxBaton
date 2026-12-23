@@ -1,4 +1,4 @@
-import type { SVGProps } from "react";
+import { useId, type SVGProps } from "react";
 import type { SourceTool } from "../types/ucf";
 
 interface IconProps extends SVGProps<SVGSVGElement> {
@@ -71,13 +71,40 @@ export function OpenAICodexIcon({
 }
 
 /**
- * Google Antigravity / Gemini 4-point star + ascending gravity arc mark.
+ * Google Antigravity sculpted A-arch mark.
+ * Renders as a pure monochrome silhouette in `monochrome` mode,
+ * or with the signature multi-color Antigravity gradient in color mode.
  */
 export function AntigravityIcon({
   size = 16,
+  monochrome = false,
   className = "",
   ...props
-}: IconProps) {
+}: IconProps & { monochrome?: boolean }) {
+  const uid = useId();
+  const topGradId = `${uid}-ag-top`;
+  const blueGlowId = `${uid}-ag-blue`;
+  const clipId = `${uid}-ag-clip`;
+
+  const archPath =
+    "M 3.2 20.6 C 5.4 18.8, 6.8 14.0, 8.3 8.8 C 9.3 5.2, 10.4 3.0, 12.0 3.0 C 13.6 3.0, 14.7 5.2, 15.7 8.8 C 17.2 14.0, 18.6 18.8, 20.8 20.6 C 21.2 21.0, 21.0 21.7, 20.3 21.6 C 18.4 21.3, 16.5 19.8, 15.0 17.4 C 13.9 15.6, 13.1 14.1, 12.0 14.1 C 10.9 14.1, 10.1 15.6, 9.0 17.4 C 7.5 19.8, 5.6 21.3, 3.7 21.6 C 3.0 21.7, 2.8 21.0, 3.2 20.6 Z";
+
+  if (monochrome) {
+    return (
+      <svg
+        width={size}
+        height={size}
+        viewBox="0 0 24 24"
+        fill="currentColor"
+        aria-label="Google Antigravity"
+        className={className}
+        {...props}
+      >
+        <path d={archPath} />
+      </svg>
+    );
+  }
+
   return (
     <svg
       width={size}
@@ -88,11 +115,38 @@ export function AntigravityIcon({
       className={className}
       {...props}
     >
-      <path
-        d="M12 2.25C12.55 7.45 16.55 11.45 21.75 12C16.55 12.55 12.55 16.55 12 21.75C11.45 16.55 7.45 12.55 2.25 12C7.45 11.45 11.45 7.45 12 2.25Z"
-        fill="currentColor"
-      />
-      <circle cx="18.75" cy="5.25" r="1.65" fill="currentColor" opacity="0.65" />
+      <defs>
+        <clipPath id={clipId}>
+          <path d={archPath} />
+        </clipPath>
+        <linearGradient
+          id={topGradId}
+          x1="4"
+          y1="14"
+          x2="19"
+          y2="4"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#34A853" />
+          <stop offset="48%" stopColor="#FBBC05" />
+          <stop offset="100%" stopColor="#EA4335" />
+        </linearGradient>
+        <radialGradient
+          id={blueGlowId}
+          cx="12"
+          cy="19.5"
+          r="11.5"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop offset="0%" stopColor="#4285F4" stopOpacity="1" />
+          <stop offset="62%" stopColor="#4285F4" stopOpacity="0.92" />
+          <stop offset="100%" stopColor="#4285F4" stopOpacity="0" />
+        </radialGradient>
+      </defs>
+      <g clipPath={`url(#${clipId})`}>
+        <rect x="0" y="0" width="24" height="24" fill={`url(#${topGradId})`} />
+        <rect x="0" y="0" width="24" height="24" fill={`url(#${blueGlowId})`} />
+      </g>
     </svg>
   );
 }
@@ -183,7 +237,8 @@ export function IdeBrandIcon({
   return (
     <AntigravityIcon
       size={size}
-      className={`${monochrome ? "text-[var(--label)]" : "text-[#4285F4] dark:text-[#669DF6]"} ${className}`}
+      monochrome={monochrome}
+      className={`${monochrome ? "text-[var(--label)]" : ""} ${className}`}
     />
   );
 }
