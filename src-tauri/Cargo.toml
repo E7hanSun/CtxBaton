@@ -1,6 +1,6 @@
 [package]
 name = "ctxbaton"
-version = "0.1.3"
+version = "0.1.4"
 description = "Cross-IDE Context Hub for Claude Code, OpenAI Codex, and Google Antigravity"
 authors = ["CtxBaton Contributors"]
 edition = "2024"
