@@ -39,18 +39,18 @@ import type {
 interface RelayFlowViewProps {
   sessions: Session[];
   activeTools: SourceTool[];
-  selectedId: string | null;
-  onSelectId: (id: string) => void;
+  selectedSession: Session | null;
+  onSelect: (session: Session) => void;
   syncing: boolean;
-  onViewTranscript: (sessionId: string) => void;
+  onViewTranscript: (session: Session) => void;
   onOpenSettings: () => void;
 }
 
 export function RelayFlowView({
   sessions,
   activeTools,
-  selectedId,
-  onSelectId,
+  selectedSession,
+  onSelect,
   syncing,
   onViewTranscript,
   onOpenSettings,
@@ -141,11 +141,9 @@ export function RelayFlowView({
       ? sessions.filter((s) => s.source_tool === toolFilter)
       : sessions;
 
-  const activeSession =
-    listItems.find((s) => s.id === selectedId) ??
-    sessions.find((s) => s.id === selectedId) ??
-    listItems[0] ??
-    null;
+  // Used as given, never looked up in the lists: search reaches sessions that
+  // `sessions` does not hold.
+  const activeSession = selectedSession;
 
   // Load metadata detail (for artifact count) when session changes
   useEffect(() => {
@@ -422,7 +420,7 @@ export function RelayFlowView({
               return (
                 <button
                   key={s.id}
-                  onClick={() => onSelectId(s.id)}
+                  onClick={() => onSelect(s)}
                   className={`w-full rounded-[10px] border p-2.5 text-left transition ${
                     selected
                       ? "border-[var(--accent)] bg-[var(--bg)] shadow-xs"
@@ -558,7 +556,7 @@ export function RelayFlowView({
             <div className="flex items-center gap-3">
               {activeSession && (
                 <button
-                  onClick={() => onViewTranscript(activeSession.id)}
+                  onClick={() => onViewTranscript(activeSession)}
                   className="text-[var(--accent-text)] hover:underline"
                 >
                   {t("viewTranscriptLink")}

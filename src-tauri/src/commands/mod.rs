@@ -118,6 +118,24 @@ pub async fn search_sessions(
     .map_err(|e| format!("search_sessions task failed: {e}"))?
 }
 
+/// One indexed session by id, or `None` once it has been pruned. `list_sessions`
+/// returns only the newest page, so the UI uses this to tell a selection that
+/// lies outside it (an older session, or a subagent run reached through search)
+/// from one that was deleted at the source.
+#[tauri::command]
+pub async fn get_session(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<Option<Session>, String> {
+    let db = Arc::clone(&state.db);
+    tauri::async_runtime::spawn_blocking(move || {
+        let guard = db.lock().map_err(|e| e.to_string())?;
+        guard.get_session(&session_id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("get_session task failed: {e}"))?
+}
+
 #[tauri::command]
 pub async fn get_session_detail(
     state: State<'_, AppState>,

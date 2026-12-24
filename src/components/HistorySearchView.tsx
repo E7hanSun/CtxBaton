@@ -34,7 +34,7 @@ interface HistorySearchViewProps {
   workspaces: WorkspaceSummary[];
   activeTools: SourceTool[];
   initialSessionId: string | null;
-  onSendToRelay: (sessionId: string) => void;
+  onSendToRelay: (session: Session) => void;
 }
 
 type TimelineItem =
@@ -85,6 +85,11 @@ export function HistorySearchView({
   }, [initialSessionId]);
 
   useEffect(() => {
+    let cancelled = false;
+    // Unfiltered, the list is just the newest page of the index, so a selection
+    // missing from it is still a real session (an older one, or a subagent run)
+    // and stays. Under a filter the selection follows the filtered list.
+    const unfiltered = toolFilter === null && workspaceFilter === null;
     api
       .listSessions({
         toolFilter,
@@ -94,12 +99,18 @@ export function HistorySearchView({
         limit: 300,
       })
       .then((list) => {
+        if (cancelled) return;
         setSessions(list);
         setSelectedId((prev) =>
-          prev && list.some((s) => s.id === prev) ? prev : (list[0]?.id ?? null)
+          prev && (unfiltered || list.some((s) => s.id === prev))
+            ? prev
+            : (list[0]?.id ?? null)
         );
       })
       .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
   }, [toolFilter, workspaceFilter]);
 
   useEffect(() => {
@@ -303,7 +314,7 @@ export function HistorySearchView({
                   </div>
 
                   <button
-                    onClick={() => onSendToRelay(detail.session.id)}
+                    onClick={() => onSendToRelay(detail.session)}
                     className="shrink-0 inline-flex items-center gap-1.5 rounded-[8px] bg-[var(--accent-fill)] px-3.5 py-1.5 text-[12px] font-medium text-white hover:opacity-90"
                   >
                     {t("sendToRelay")}

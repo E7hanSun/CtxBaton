@@ -159,6 +159,7 @@ pub fn run() {
             commands::list_workspaces,
             commands::list_sessions,
             commands::search_sessions,
+            commands::get_session,
             commands::get_session_detail,
             commands::get_autostart_enabled,
             commands::set_autostart_enabled,
