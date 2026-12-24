@@ -928,7 +928,10 @@ mod tests {
     #[test]
     #[ignore]
     fn bench_local_sync_real_machine() {
-        let db = Arc::new(Mutex::new(IndexDb::open_in_memory().unwrap()));
+        // A scratch file rather than memory, so timings and the final size are realistic.
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("index.db");
+        let db = Arc::new(Mutex::new(IndexDb::open(&db_path).unwrap()));
         let summary = sync_all_adapters_lockfree(&db);
         println!(
             "REAL SYNC BENCH: total={}, indexed={}, cc={}, codex={}, agy={}, duration={}ms, warnings={}",
@@ -951,11 +954,27 @@ mod tests {
             pending = pass.pending_deep_index;
         }
         println!("BACKFILL BENCH: passes={passes}, total={backfill_ms}ms");
+        // Hit counts for a few queries; set CTXBATON_BENCH_QUERIES="a,b,c" to try others.
+        let queries = std::env::var("CTXBATON_BENCH_QUERIES")
+            .unwrap_or_else(|_| "报错,合并,分支,索引,修复,登录,error,cargo".to_string());
+        let counts: Vec<String> = queries
+            .split(',')
+            .map(|q| {
+                let started = Instant::now();
+                let n = db.lock().unwrap().search_sessions(q, None, 1000).map(|h| h.len()).unwrap_or(0);
+                format!("{q}={n} ({}ms)", started.elapsed().as_millis())
+            })
+            .collect();
+        println!("SEARCH BENCH: {}", counts.join("  "));
         // A settled index should be nearly instant due to fingerprint skip
         let summary2 = sync_all_adapters_lockfree(&db);
         println!(
             "SECOND SYNC BENCH: skipped={}, indexed={}, duration={}ms",
             summary2.skipped_unchanged, summary2.indexed_sessions, summary2.duration_ms
         );
+        // Closing the last connection checkpoints the WAL into the main file.
+        drop(db);
+        let bytes = std::fs::metadata(&db_path).map(|m| m.len()).unwrap_or(0);
+        println!("INDEX SIZE: {:.1} MB", bytes as f64 / 1_048_576.0);
     }
 }
