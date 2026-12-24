@@ -29,7 +29,7 @@
 - **② Review & Refine the Handoff Pack**: Preview and edit a high-density structured handoff package (Core Goal, Completed Changes, Rejected Approaches, Current Blockers, Next Steps) with optional **live Git diff snapshots** and linked artifacts. Supports both a **zero-latency local rule engine** and **multi-provider LLM semantic compression** (OpenAI-compatible / Anthropic / Gemini / Ollama). API keys, tokens, passwords and private keys found in the session are replaced with a placeholder before a brief is built, sent to an LLM, or transferred natively.
 - **③ One-Click Zero-Paste Launch** (with live progress modal):
   - **→ OpenAI Codex**: Automatically resolves local or bundled `CodexCLI`, seeds a persisted Codex thread with your full handoff context in the background, and opens it directly in Codex Desktop via `codex://threads/<id>` (real project paths stay intact; ephemeral sessions route to `~/Documents/Codex/YYYY-MM-DD/`).
-  - **→ Claude Code / Claude Desktop**: Defaults to launching the Claude Desktop App (`claude://code/new`) with `.ctxbaton/handoff.md` written and the brief copied to clipboard; automatically falls back to (or switches via Settings to) terminal `claude` CLI.
+  - **→ Claude Code / Claude Desktop**: Defaults to the Claude Desktop App. In a folder Claude Code already trusts, creates a real session there with one headless `claude -p` turn (no MCP servers, read-only tools) and opens it in the app via `claude://resume`. In any other folder, or if that fails, opens a pre-filled draft in the workspace (`claude://code/new`) for you to confirm and send. `.ctxbaton/handoff.md` is written and the brief copied either way. Uses the terminal `claude` CLI when the desktop app is not installed or when selected in Settings.
   - **→ Google Antigravity**: Directly focuses the Antigravity Desktop App with `.ctxbaton/handoff.md` and clipboard ready (or seeds a conversation automatically via `ConversationService` when configured; optional `agy` terminal CLI mode available in Settings).
 - **Advanced · Raw Native `--resume` Transfer**: Rewrites a session as a native Claude Code or OpenAI Codex JSONL session file that you can resume directly with `claude --resume` or `codex resume`. It keeps the most recent 60 turns and condenses tool calls into summaries.
 
@@ -126,9 +126,9 @@ cargo test
 ## Privacy & Safety Boundaries
 
 - **100% Local-First**: All session scanning, FTS5 indexing, and rule-based handoff generation run entirely on your machine with zero outbound network calls by default.
-- **Opt-In LLM Compression**: Context is only sent to an LLM endpoint (including local Ollama) when you explicitly configure a provider and click **AI Compress**. API keys are stored locally with `0600` file permissions.
+- **Opt-In LLM Compression**: CtxBaton itself only sends context to an LLM endpoint (including local Ollama) when you explicitly configure a provider and click **AI Compress**. API keys are stored locally with `0600` file permissions.
 - **Read-Only Discovery, Writes Only When You Ask**: Scanning and indexing open the three tools' session stores read-only, and their private databases are never modified. Only these actions write anything:
-  - **Handoff**: delivered through official CLIs or deep links, plus `.ctxbaton/handoff.md` in the workspace.
+  - **Handoff**: delivered through official CLIs or deep links, plus `.ctxbaton/handoff.md` in the workspace. Creating the session in Codex or Claude runs one turn of that tool's own CLI with the brief as its prompt, so the brief reaches that tool's model when you click.
   - **Raw Native Transfer**: adds one new session file under `~/.claude/projects` or `~/.codex/sessions` (for Codex, also one line appended to `session_index.jsonl`). Existing sessions are not touched.
   - **Config Sync**: rewrites the rule files and MCP configs you select, after taking a timestamped backup.
 
