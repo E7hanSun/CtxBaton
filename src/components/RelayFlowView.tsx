@@ -743,7 +743,9 @@ function HandoffProgressDialog({
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-sm p-4">
-      <div className="w-full max-w-[390px] rounded-[16px] border border-[var(--separator-strong)] bg-[var(--bg)] shadow-2xl overflow-hidden">
+      {/* The overlay covers the title bar, so it carries its own drag region. */}
+      <div data-tauri-drag-region className="absolute inset-x-0 top-0 h-[52px]" />
+      <div className="relative w-full max-w-[390px] rounded-[16px] border border-[var(--separator-strong)] bg-[var(--bg)] shadow-2xl overflow-hidden">
         {/* Top transfer pair */}
         <div className="flex flex-col items-center gap-2.5 border-b border-[var(--separator)] bg-[var(--bg-2)]/70 px-6 py-5">
           <div className="flex items-center gap-3">
