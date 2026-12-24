@@ -19,6 +19,7 @@ use crate::handoff::launcher::{
 };
 use crate::handoff::llm::compress_with_llm;
 use crate::handoff::raw_transfer::{execute_raw_transfer, RawTarget, RawTransferResult};
+use crate::handoff::redact::redact_secrets;
 use crate::handoff::settings::AppSettings;
 use crate::handoff::{
     generate_smart_handoff, write_handoff_file, HandoffOptions, HandoffPackage, HandoffTarget,
@@ -290,6 +291,8 @@ pub async fn launch_handoff_target(
     markdown: String,
 ) -> Result<LaunchResult, String> {
     let settings = AppSettings::load();
+    // The title is derived from the first user message and is passed on to the target tool.
+    let (title, _) = redact_secrets(&title);
     launch_handoff(
         Some(&app),
         target,

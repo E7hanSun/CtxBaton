@@ -521,6 +521,8 @@ export function RelayFlowView({
             </div>
             {pkg && (
               <span className="font-mono text-[11px] text-[var(--label-3)]">
+                {pkg.redacted_secrets > 0 &&
+                  `${t("redactedSecrets", { n: pkg.redacted_secrets })} · `}
                 {t("approxTokens", { n: pkg.estimated_tokens })}
               </span>
             )}
@@ -695,6 +697,8 @@ export function RelayFlowView({
                 <div className="rounded-[8px] border border-[var(--green)]/30 bg-[var(--green)]/10 p-2 text-[11px] text-[var(--green)] select-text">
                   {t("nativeExported", { n: rawResult.transferred_messages })}
                   {rawResult.launched ? t("nativeLaunched") : ""}
+                  {rawResult.redacted_secrets > 0 &&
+                    ` · ${t("redactedSecrets", { n: rawResult.redacted_secrets })}`}
                 </div>
               )}
             </div>

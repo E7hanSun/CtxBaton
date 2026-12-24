@@ -15,6 +15,7 @@ use uuid::Uuid;
 use crate::handoff::launcher::{
     launch_raw_resume_in_terminal, resolve_claude_binary, resolve_codex_binary, resolve_target_cwd,
 };
+use crate::handoff::redact::redacted_copy;
 use crate::handoff::settings::TerminalPreference;
 use crate::handoff::HandoffTarget;
 use crate::ucf::{truncate_utf8, EventRole, SessionDetail};
@@ -37,6 +38,9 @@ pub struct RawTransferResult {
     pub transferred_messages: usize,
     pub launched: bool,
     pub warnings: Vec<String>,
+    /// Secrets replaced with a placeholder before the transcript was written.
+    #[serde(default)]
+    pub redacted_secrets: usize,
 }
 
 /// Normalize UCF events into clean alternating User/Assistant turns so both Claude Code
@@ -158,6 +162,9 @@ pub fn export_to_claude_code_in(
     claude_root: &Path,
     detail: &SessionDetail,
 ) -> Result<RawTransferResult, String> {
+    // The transcript is about to be handed to another vendor's tool.
+    let (detail, redacted_secrets) = redacted_copy(detail);
+    let detail = &detail;
     let cwd = detail
         .session
         .workspace_path
@@ -244,6 +251,7 @@ pub fn export_to_claude_code_in(
         transferred_messages: turns.len(),
         launched: false,
         warnings,
+        redacted_secrets,
     })
 }
 
@@ -251,6 +259,9 @@ pub fn export_to_codex_in(
     codex_root: &Path,
     detail: &SessionDetail,
 ) -> Result<RawTransferResult, String> {
+    // The transcript is about to be handed to another vendor's tool.
+    let (detail, redacted_secrets) = redacted_copy(detail);
+    let detail = &detail;
     let cwd = detail
         .session
         .workspace_path
@@ -359,6 +370,7 @@ pub fn export_to_codex_in(
         transferred_messages: turns.len(),
         launched: false,
         warnings,
+        redacted_secrets,
     })
 }
 
@@ -480,6 +492,28 @@ mod tests {
             ],
             artifacts: Vec::new(),
         }
+    }
+
+    #[test]
+    fn test_transferred_transcripts_contain_no_secrets() {
+        // Assembled at runtime so the source holds no literal shaped like a real token.
+        let key = format!("gh{}", "p_0123456789abcdefghijABCDEFGHIJ012345");
+        let mut detail = mock_detail();
+        detail.session.title = format!("deploy with {key}");
+        detail.events[0].content = format!("My token is {key}. Switch middleware to RS256.");
+        detail.events[1].tool_input = Some(format!("GITHUB_TOKEN={key} gh release create"));
+
+        let claude = tempdir().unwrap();
+        let res = export_to_claude_code_in(claude.path(), &detail).unwrap();
+        assert_eq!(res.redacted_secrets, 3);
+        let written = fs::read_to_string(&res.written_path).unwrap();
+        assert!(!written.contains(&key));
+        assert!(written.contains("Switch middleware to RS256."));
+
+        let codex = tempdir().unwrap();
+        let res = export_to_codex_in(codex.path(), &detail).unwrap();
+        assert_eq!(res.redacted_secrets, 3);
+        assert!(!fs::read_to_string(&res.written_path).unwrap().contains(&key));
     }
 
     #[test]

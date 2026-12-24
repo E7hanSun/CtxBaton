@@ -114,6 +114,7 @@ export interface HandoffPackage {
   suggested_file_path: string | null;
   cli_launch_command: string | null;
   repo_snapshot: RepoSnapshot | null;
+  redacted_secrets: number;
 }
 
 export type LlmProvider =
@@ -178,6 +179,7 @@ export interface RawTransferResult {
   transferred_messages: number;
   launched: boolean;
   warnings: string[];
+  redacted_secrets: number;
 }
 
 export interface RuleFileState {
