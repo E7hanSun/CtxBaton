@@ -144,9 +144,11 @@ pub async fn compress_with_llm(
             if settings.api_key.trim().is_empty() {
                 return Err("API Key is required for Gemini provider.".to_string());
             }
-            let url = format!("{base}/models/{model}:generateContent?key={}", settings.api_key.trim());
+            // The key goes in a header: a URL ends up in error messages, proxies and logs.
+            let url = format!("{base}/models/{model}:generateContent");
             let resp = client
                 .post(&url)
+                .header("x-goog-api-key", settings.api_key.trim())
                 .json(&json!({
                     "systemInstruction": { "parts": [{ "text": HANDOFF_SYSTEM_PROMPT }] },
                     "contents": [{ "role": "user", "parts": [{ "text": user_prompt }] }],
@@ -291,4 +293,140 @@ fn build_compression_input(
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ucf::{Event, Session, SourceTool};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    const KEY: &str = "AIzaSyTEST-key-that-must-not-leak-0123456";
+
+    fn detail() -> SessionDetail {
+        SessionDetail {
+            session: Session {
+                id: "codex:s1".to_string(),
+                native_id: "s1".to_string(),
+                source_tool: SourceTool::Codex,
+                workspace_path: None,
+                git_branch: None,
+                title: "Demo".to_string(),
+                preview: "Demo".to_string(),
+                model: None,
+                created_at: 0,
+                updated_at: 0,
+                token_estimate: 0,
+                message_count: 1,
+                parent_session_id: None,
+                is_archived: false,
+                source_path: "/tmp/demo.jsonl".to_string(),
+                source_mtime_ms: 0,
+                source_size_bytes: 0,
+            },
+            events: vec![Event {
+                seq: 1,
+                role: EventRole::User,
+                timestamp: None,
+                content: "Summarise this".to_string(),
+                tool_kind: None,
+                tool_name: None,
+                tool_input: None,
+                is_error: false,
+            }],
+            artifacts: Vec::new(),
+        }
+    }
+
+    fn gemini(base_url: String) -> LlmSettings {
+        LlmSettings {
+            provider: LlmProvider::Gemini,
+            base_url,
+            api_key: KEY.to_string(),
+            model: "gemini-test".to_string(),
+        }
+    }
+
+    /// Accept one HTTP request, answer with `body`, and return the raw request text.
+    fn serve_once(status: &'static str, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = Vec::new();
+            let mut chunk = [0u8; 4096];
+            loop {
+                let n = stream.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                let text = String::from_utf8_lossy(&buf).to_ascii_lowercase();
+                if let Some(head_end) = text.find("\r\n\r\n") {
+                    let body_len = text[..head_end]
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:"))
+                        .and_then(|v| v.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if buf.len() >= head_end + 4 + body_len {
+                        break;
+                    }
+                }
+            }
+            let resp = format!(
+                "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+            String::from_utf8_lossy(&buf).to_string()
+        });
+        (base, handle)
+    }
+
+    fn run(settings: &LlmSettings) -> Result<(String, String), String> {
+        tauri::async_runtime::block_on(compress_with_llm(
+            settings,
+            &detail(),
+            None,
+            HandoffTarget::Codex,
+            None,
+        ))
+    }
+
+    #[test]
+    fn test_gemini_key_is_sent_as_header_not_in_url() {
+        let (base, server) = serve_once(
+            "200 OK",
+            r#"{"candidates":[{"content":{"parts":[{"text":"brief"}]}}]}"#,
+        );
+        let (text, model) = run(&gemini(base)).unwrap();
+        assert_eq!((text.as_str(), model.as_str()), ("brief", "gemini-test"));
+
+        let request = server.join().unwrap();
+        let request_line = request.lines().next().unwrap();
+        assert_eq!(request_line, "POST /models/gemini-test:generateContent HTTP/1.1");
+        assert!(request
+            .lines()
+            .any(|l| l.to_ascii_lowercase() == format!("x-goog-api-key: {}", KEY.to_ascii_lowercase())));
+    }
+
+    #[test]
+    fn test_gemini_errors_do_not_contain_the_key() {
+        // API-level error.
+        let (base, server) = serve_once("400 Bad Request", r#"{"error":{"message":"bad model"}}"#);
+        let err = run(&gemini(base)).unwrap_err();
+        server.join().unwrap();
+        assert!(err.contains("bad model"), "{err}");
+        assert!(!err.contains(KEY), "{err}");
+
+        // Nothing listening: reqwest puts the request URL in its own error message. (Behind a
+        // system HTTP proxy this surfaces as a proxy error response instead; either way no key.)
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let err = run(&gemini(closed)).unwrap_err();
+        assert!(!err.contains(KEY), "{err}");
+    }
 }

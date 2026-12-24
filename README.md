@@ -31,7 +31,7 @@
   - **→ OpenAI Codex**: Automatically resolves local or bundled `CodexCLI`, seeds a persisted Codex thread with your full handoff context in the background, and opens it directly in Codex Desktop via `codex://threads/<id>` (real project paths stay intact; ephemeral sessions route to `~/Documents/Codex/YYYY-MM-DD/`).
   - **→ Claude Code / Claude Desktop**: Defaults to launching the Claude Desktop App (`claude://code/new`) with `.ctxbaton/handoff.md` written and the brief copied to clipboard; automatically falls back to (or switches via Settings to) terminal `claude` CLI.
   - **→ Google Antigravity**: Directly focuses the Antigravity Desktop App with `.ctxbaton/handoff.md` and clipboard ready (or seeds a conversation automatically via `ConversationService` when configured; optional `agy` terminal CLI mode available in Settings).
-- **Advanced · Raw Native `--resume` Transfer**: Losslessly converts session logs between Claude Code and OpenAI Codex native JSONL formats so you can resume directly with `claude --resume` or `codex resume`.
+- **Advanced · Raw Native `--resume` Transfer**: Rewrites a session as a native Claude Code or OpenAI Codex JSONL session file that you can resume directly with `claude --resume` or `codex resume`. It keeps the most recent 60 turns and condenses tool calls into summaries.
 
 ### 2. Millisecond Cross-IDE Full-Text Search
 - Real-time background watching of `~/.claude`, `~/.codex`, and `~/.gemini/antigravity` via `notify` with fingerprint-based incremental indexing.
@@ -127,7 +127,10 @@ cargo test
 
 - **100% Local-First**: All session scanning, FTS5 indexing, and rule-based handoff generation run entirely on your machine with zero outbound network calls by default.
 - **Opt-In LLM Compression**: Context is only sent to an LLM endpoint (including local Ollama) when you explicitly configure a provider and click **AI Compress**. API keys are stored locally with `0600` file permissions.
-- **Read-Only Discovery, Safe Handoff**: Third-party session stores are opened strictly read-only. Handoff delivery uses official CLIs, deep links, or `.ctxbaton/handoff.md`—never mutating private GUI binary databases.
+- **Read-Only Discovery, Writes Only When You Ask**: Scanning and indexing open the three tools' session stores read-only, and their private databases are never modified. Only these actions write anything:
+  - **Handoff**: delivered through official CLIs or deep links, plus `.ctxbaton/handoff.md` in the workspace.
+  - **Raw Native Transfer**: adds one new session file under `~/.claude/projects` or `~/.codex/sessions` (for Codex, also one line appended to `session_index.jsonl`). Existing sessions are not touched.
+  - **Config Sync**: rewrites the rule files and MCP configs you select, after taking a timestamped backup.
 
 ---
 

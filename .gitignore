@@ -14,7 +14,6 @@ dist-ssr/
 target/
 src-tauri/target/
 src-tauri/gen/schemas/
-Cargo.lock
 
 # Env & Secrets
 .env
