@@ -1,5 +1,6 @@
 //! SQLite + FTS5 local session index and full-text search.
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
@@ -22,7 +23,65 @@ pub const SCRATCHPAD_WORKSPACE_ID: &str = "__scratchpad__";
 /// Version of the index layout and of what adapters put into it. The index is a pure cache of
 /// the IDEs' own session stores, so a mismatch drops and rebuilds it instead of migrating.
 /// Bump this when the schema changes or when adapters extract different text or metadata.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
+
+/// Invisible separator put around every CJK character in indexed text and in queries.
+/// `unicode61` splits tokens on it, which turns each such character into its own token.
+const CJK_SEPARATOR: char = '\u{200B}';
+
+/// Characters of scripts written without spaces between words (Han, Hiragana, Katakana).
+fn is_cjk(c: char) -> bool {
+    matches!(
+        c as u32,
+        0x3005..=0x3007          // 々 〆 〇
+            | 0x3040..=0x30FF    // Hiragana, Katakana
+            | 0x3400..=0x4DBF    // CJK Extension A
+            | 0x4E00..=0x9FFF    // CJK Unified Ideographs
+            | 0xF900..=0xFAFF    // CJK Compatibility Ideographs
+            | 0x20000..=0x2FA1F  // Extensions B and later
+    )
+}
+
+/// `unicode61` treats an unbroken run of CJK characters as a single token, so a word inside
+/// a sentence could never be found. Index and query one token per character instead: a query
+/// like `登录` becomes the phrase `登 录`, which matches wherever those characters are adjacent.
+fn segment_cjk(text: &str) -> Cow<'_, str> {
+    if !text.chars().any(is_cjk) {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut at_boundary = true;
+    for c in text.chars() {
+        if c == CJK_SEPARATOR {
+            // Keep one separator at most, so segmenting twice changes nothing.
+            if !at_boundary {
+                out.push(CJK_SEPARATOR);
+                at_boundary = true;
+            }
+        } else if is_cjk(c) {
+            if !at_boundary {
+                out.push(CJK_SEPARATOR);
+            }
+            out.push(c);
+            out.push(CJK_SEPARATOR);
+            at_boundary = true;
+        } else {
+            out.push(c);
+            at_boundary = false;
+        }
+    }
+    Cow::Owned(out)
+}
+
+/// Undo `segment_cjk` in a snippet taken from indexed text, and join the per-character
+/// highlights of one CJK match back into a single highlight.
+fn clean_snippet(raw: String) -> String {
+    if !raw.contains(CJK_SEPARATOR) {
+        return raw;
+    }
+    let text: String = raw.chars().filter(|c| *c != CJK_SEPARATOR).collect();
+    text.replace(&format!("{SNIPPET_MARK_CLOSE}{SNIPPET_MARK_OPEN}"), "")
+}
 
 /// One session row to write, with the text that goes into the full-text index.
 #[derive(Debug, Clone)]
@@ -268,10 +327,10 @@ impl IndexDb {
                 del_fts.execute(params![session.id])?;
                 ins_fts.execute(params![
                     session.id,
-                    session.title,
-                    session.workspace_path.as_deref().unwrap_or(""),
-                    session.preview,
-                    fts_body,
+                    segment_cjk(&session.title),
+                    segment_cjk(session.workspace_path.as_deref().unwrap_or("")),
+                    segment_cjk(&session.preview),
+                    segment_cjk(fts_body),
                 ])?;
             }
         }
@@ -509,13 +568,15 @@ impl IndexDb {
             return Ok(Vec::new());
         }
 
+        // CJK text is one token per character, so the same amount of context takes more tokens.
+        let snippet_tokens = if raw_query.chars().any(is_cjk) { 48 } else { 24 };
         let mut sql = format!(
             r#"
             SELECT s.id, s.native_id, s.source_tool, s.workspace_path, s.git_branch,
                    s.title, s.preview, s.model, s.created_at, s.updated_at,
                    s.token_estimate, s.message_count, s.parent_session_id, s.is_archived,
                    s.source_path, s.source_mtime_ms, s.source_size_bytes,
-                   snippet(sessions_fts, 4, '{SNIPPET_MARK_OPEN}', '{SNIPPET_MARK_CLOSE}', '…', 24) AS snip,
+                   snippet(sessions_fts, 4, '{SNIPPET_MARK_OPEN}', '{SNIPPET_MARK_CLOSE}', '…', {snippet_tokens}) AS snip,
                    bm25(sessions_fts, 0.0, 5.0, 2.0, 2.0, 1.0) AS rank
             FROM sessions_fts
             JOIN sessions s ON s.id = sessions_fts.session_id
@@ -536,7 +597,7 @@ impl IndexDb {
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(bind_values), |r| {
             let session = row_to_session(r)?;
-            let snippet: String = r.get::<_, Option<String>>(17)?.unwrap_or_default();
+            let snippet = clean_snippet(r.get::<_, Option<String>>(17)?.unwrap_or_default());
             let rank: f64 = r.get(18)?;
             Ok(SearchHit {
                 session,
@@ -599,6 +660,8 @@ fn row_to_session(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
 
 /// Convert arbitrary user query into safe FTS5 prefix tokens so punctuation like
 /// `foo-bar`, `src/main.rs`, or `E0308:` never triggers SQLite FTS5 syntax errors.
+/// Each whitespace-separated term becomes one phrase; CJK characters in it are segmented
+/// the same way as the indexed text.
 fn build_safe_fts_query(raw: &str) -> String {
     raw.split_whitespace()
         .filter_map(|tok| {
@@ -606,7 +669,7 @@ fn build_safe_fts_query(raw: &str) -> String {
             if cleaned.is_empty() {
                 None
             } else {
-                Some(format!("\"{cleaned}\"*"))
+                Some(format!("\"{}\"*", segment_cjk(&cleaned)))
             }
         })
         .collect::<Vec<_>>()
@@ -821,5 +884,73 @@ mod tests {
         let hits = db.search_sessions("kubernetes", None, 10).unwrap();
         assert_eq!(hits.len(), 2);
         assert_eq!(hits[0].session.id, in_title.id);
+    }
+
+    #[test]
+    fn test_cjk_words_are_found_inside_sentences() {
+        let mut db = IndexDb::open_in_memory().unwrap();
+        let zh = sample_session("zh", SourceTool::Codex, "修复登录超时", "/repo/应用");
+        let en = sample_session("en", SourceTool::Codex, "Fix OAuth refresh", "/repo/app");
+        let ja = sample_session("ja", SourceTool::Codex, "Misc", "/repo/misc");
+        db.upsert_session(&zh, "排查后发现是登录接口超时，改用指数退避重试bug已解决。")
+            .unwrap();
+        db.upsert_session(&en, "encountered 401 unauthorized in oauth_refresh.rs")
+            .unwrap();
+        db.upsert_session(&ja, "まずテストを実行する").unwrap();
+
+        let ids = |q: &str| -> Vec<String> {
+            db.search_sessions(q, None, 10)
+                .unwrap()
+                .into_iter()
+                .map(|h| h.session.native_id)
+                .collect()
+        };
+
+        // Words in the middle of a sentence, two characters or more, in the body.
+        for q in ["登录", "超时", "指数退避", "接口超时", "已解决"] {
+            assert_eq!(ids(q), ["zh"], "query {q}");
+        }
+        // Title and workspace path are segmented too.
+        assert_eq!(ids("修复"), ["zh"]);
+        assert_eq!(ids("应用"), ["zh"]);
+        // Several terms must all match; a different character does not.
+        assert_eq!(ids("接口 重试"), ["zh"]);
+        assert!(ids("登陆").is_empty());
+        assert!(ids("接口 部署").is_empty());
+        // Characters must be adjacent and in order.
+        assert!(ids("超登").is_empty());
+        // Latin text next to CJK is its own token, with prefix matching as before.
+        assert_eq!(ids("bug"), ["zh"]);
+        assert_eq!(ids("重试bug"), ["zh"]);
+        assert_eq!(ids("oauth_refresh.rs"), ["en"]);
+        assert_eq!(ids("unauth"), ["en"]);
+        // Kana.
+        assert_eq!(ids("テスト"), ["ja"]);
+        assert_eq!(ids("実行"), ["ja"]);
+
+        // What is shown stays as written: no separators, one highlight per matched word.
+        let hit = &db.search_sessions("登录接口", None, 10).unwrap()[0];
+        assert!(!hit.snippet.contains(CJK_SEPARATOR));
+        assert!(hit
+            .snippet
+            .contains(&format!("{SNIPPET_MARK_OPEN}登录接口{SNIPPET_MARK_CLOSE}")));
+        assert!(hit.snippet.contains("改用指数退避重试bug已解决"));
+        assert_eq!(hit.session.title, "修复登录超时");
+        assert_eq!(hit.session.workspace_path.as_deref(), Some("/repo/应用"));
+    }
+
+    #[test]
+    fn test_segment_cjk_only_touches_cjk_text() {
+        assert!(matches!(segment_cjk("plain ascii_text.rs"), Cow::Borrowed(_)));
+        let sep = CJK_SEPARATOR;
+        assert_eq!(segment_cjk("登录"), format!("登{sep}录{sep}"));
+        assert_eq!(segment_cjk("fix登录bug"), format!("fix{sep}登{sep}录{sep}bug"));
+        // Already-separated input does not grow extra separators.
+        let once = segment_cjk("修复 登录").into_owned();
+        assert_eq!(segment_cjk(&once), once);
+        assert_eq!(
+            build_safe_fts_query("登录 \"oauth\""),
+            format!("\"登{sep}录{sep}\"* \"oauth\"*")
+        );
     }
 }
