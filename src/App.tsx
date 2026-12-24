@@ -54,7 +54,13 @@ function App() {
   const [workspaces, setWorkspaces] = useState<WorkspaceSummary[]>([]);
   const [sessions, setSessions] = useState<Session[]>([]);
   const [detectedIdes, setDetectedIdes] = useState<DetectedIde[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  // The selection is a whole session, not an id to look up in `sessions`:
+  // `sessions` is only the newest page of the index, while search and the
+  // History filters can select a session outside it. Once set it changes only
+  // when the user picks another session, disables its tool, or the session is
+  // deleted at the source.
+  const [selected, setSelected] = useState<Session | null>(null);
+  const selectedId = selected?.id ?? null;
 
   const loadDetectedIdes = useCallback(async () => {
     try {
@@ -79,9 +85,7 @@ function App() {
       setWorkspaces(ws);
       setSessions(list);
       setDetectedIdes(ides);
-      setSelectedId((prev) =>
-        prev && list.some((s) => s.id === prev) ? prev : (list[0]?.id ?? null)
-      );
+      setSelected((prev) => prev && (list.find((s) => s.id === prev.id) ?? prev));
     } catch {
       // ignore transient errors
     }
@@ -103,6 +107,23 @@ function App() {
     handleSync();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A selection missing from the loaded page is either outside it or deleted
+  // at the source; only the index can tell. A deleted one is dropped.
+  useEffect(() => {
+    if (!selectedId || sessions.some((s) => s.id === selectedId)) return;
+    let cancelled = false;
+    api
+      .getSession(selectedId)
+      .then((fresh) => {
+        if (cancelled) return;
+        setSelected((cur) => (cur?.id === selectedId ? fresh : cur));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [sessions, selectedId]);
 
   // Live watcher, Cmd+Shift+H shortcut & tray update check listener
   useEffect(() => {
@@ -170,13 +191,19 @@ function App() {
     [sessions, activeTools]
   );
 
-  const activeSession = useMemo(
-    () =>
-      visibleSessions.find((s) => s.id === selectedId) ??
-      visibleSessions[0] ??
-      null,
-    [visibleSessions, selectedId]
-  );
+  // Disabling a tool drops a selection that belongs to it.
+  const activeToolsKey = activeTools.join(",");
+  useEffect(() => {
+    setSelected((cur) =>
+      cur && !activeTools.includes(cur.source_tool) ? null : cur
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeToolsKey]);
+
+  // With nothing selected, start on the newest visible session.
+  useEffect(() => {
+    if (!selected && visibleSessions[0]) setSelected(visibleSessions[0]);
+  }, [selected, visibleSessions]);
 
   const i18nValue = useMemo(
     () => ({ locale, setLocale, t }),
@@ -262,11 +289,11 @@ function App() {
           <RelayFlowView
             sessions={visibleSessions}
             activeTools={activeTools}
-            selectedId={selectedId}
-            onSelectId={setSelectedId}
+            selectedSession={selected}
+            onSelect={setSelected}
             syncing={syncing}
-            onViewTranscript={(id) => {
-              setSelectedId(id);
+            onViewTranscript={(session) => {
+              setSelected(session);
               setPage("history");
             }}
             onOpenSettings={() => setPage("settings")}
@@ -278,8 +305,8 @@ function App() {
             workspaces={workspaces}
             activeTools={activeTools}
             initialSessionId={selectedId}
-            onSendToRelay={(id) => {
-              setSelectedId(id);
+            onSendToRelay={(session) => {
+              setSelected(session);
               setPage("relay");
             }}
           />
@@ -288,7 +315,7 @@ function App() {
         {page === "config" && (
           <ConfigHubView
             workspaces={workspaces}
-            initialWorkspace={activeSession?.workspace_path ?? null}
+            initialWorkspace={selected?.workspace_path ?? null}
             onBack={() => setPage("relay")}
           />
         )}

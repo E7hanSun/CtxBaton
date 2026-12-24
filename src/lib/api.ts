@@ -46,6 +46,9 @@ export const api = {
       limit,
     }),
 
+  getSession: (sessionId: string) =>
+    invoke<Session | null>("get_session", { sessionId }),
+
   getSessionDetail: (sessionId: string, maxEvents = 400) =>
     invoke<SessionDetail>("get_session_detail", {
       sessionId,
