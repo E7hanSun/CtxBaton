@@ -31,7 +31,7 @@
   - **→ OpenAI Codex**：自动探测本机 / 内置 `CodexCLI`，后台创建带完整上下文的持久化会话，直接通过 `codex://threads/<id>` 在 Codex Desktop 中打开（真实工作区原样保留，临时会话自动归位到 `~/Documents/Codex/YYYY-MM-DD/`）。
   - **→ Claude Code / Claude 桌面端**：默认优先唤起 Claude 桌面端（`claude://code/new`），同时写入 `.ctxbaton/handoff.md` 并复制交接包；未安装桌面端或在设置中切换时自动走终端 `claude` CLI。
   - **→ Google Antigravity**：默认直接唤起 Antigravity 桌面端并写入 `.ctxbaton/handoff.md` + 复制交接包（配置本地 `ConversationService` 时自动直建带上下文会话；设置中也可切换为 `agy` 终端 CLI 模式）。
-- **高级模式 · Raw Native `--resume` 直译**：支持 Claude Code ↔ OpenAI Codex 原生 JSONL 会话无损直译，生成可直接 `claude --resume` / `codex resume` 的原生会话文件。
+- **高级模式 · Raw Native `--resume` 直译**：把会话转写成 Claude Code 或 OpenAI Codex 的原生 JSONL 会话文件，可直接 `claude --resume` / `codex resume` 续接。保留最近 60 轮对话，工具调用压缩为摘要。
 
 ### 2. 毫秒级跨工具全文检索
 - 基于 `notify` 后台实时监听 `~/.claude`、`~/.codex`、`~/.gemini/antigravity`，指纹比对增量更新。
@@ -127,7 +127,10 @@ cargo test
 
 - **100% Local-First**：所有会话扫描、FTS5 索引与规则版交接包完全在本地完成，默认不发起任何外网请求。
 - **可选 LLM 压缩**：仅在你主动配置 API Key 并点击「AI 深度压缩」时，才会向你指定的模型端点（或本地 Ollama）发送当前待交接会话。密钥以 `0600` 权限仅保存在本地应用配置目录。
-- **只读与安全写入**：对三家工具的历史库保持只读；写回交接上下文仅通过官方 CLI / Deep Link / `.ctxbaton/handoff.md` 等安全通道进行，绝不篡改私有二进制数据库。
+- **只读发现，写入只在你触发时发生**：扫描与索引对三家工具的会话库只读，任何情况下都不改动它们的私有数据库。会写入的只有这三类操作：
+  - **交接**：通过官方 CLI / Deep Link 送达，并写入工作区的 `.ctxbaton/handoff.md`。
+  - **Raw Native 直译**：在 `~/.claude/projects` 或 `~/.codex/sessions` 下新增一个会话文件（Codex 另在 `session_index.jsonl` 追加一行），不修改已有会话。
+  - **配置同步**：改写你选中的规则文件与 MCP 配置，写入前先做带时间戳的备份。
 
 ---
 
