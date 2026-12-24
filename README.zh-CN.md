@@ -29,7 +29,7 @@
 - **② 确认交接包**：实时预览与编辑高密度结构化交接包（核心目标、已完成变更、已否决方案、当前卡点、下一步指令），支持一键附带**实时 Git Diff 快照**与关联 Artifacts；提供**本地规则引擎（零延迟/零费用）**与**多厂商 LLM 深度压缩**（OpenAI-compatible / Anthropic / Gemini / Ollama）。会话里的 API Key、令牌、密码和私钥在生成交接包、发给 LLM 或原生直译之前会被替换为占位符。
 - **③ 一键交给目标工具**（零粘贴自动唤起 + 实时进度弹窗）：
   - **→ OpenAI Codex**：自动探测本机 / 内置 `CodexCLI`，后台创建带完整上下文的持久化会话，直接通过 `codex://threads/<id>` 在 Codex Desktop 中打开（真实工作区原样保留，临时会话自动归位到 `~/Documents/Codex/YYYY-MM-DD/`）。
-  - **→ Claude Code / Claude 桌面端**：默认优先唤起 Claude 桌面端（`claude://code/new`），同时写入 `.ctxbaton/handoff.md` 并复制交接包；未安装桌面端或在设置中切换时自动走终端 `claude` CLI。
+  - **→ Claude Code / Claude 桌面端**：默认优先走 Claude 桌面端。工作区已被 Claude Code 信任时，用一轮无界面的 `claude -p`（不加载 MCP，仅开放只读工具）在该工作区创建真实会话，再通过 `claude://resume` 在桌面端打开；其他目录或创建失败时，改为在该工作区打开预填好的草稿（`claude://code/new`），由你确认并发送。两种情况都会写入 `.ctxbaton/handoff.md` 并复制交接包。未安装桌面端或在设置中切换时走终端 `claude` CLI。
   - **→ Google Antigravity**：默认直接唤起 Antigravity 桌面端并写入 `.ctxbaton/handoff.md` + 复制交接包（配置本地 `ConversationService` 时自动直建带上下文会话；设置中也可切换为 `agy` 终端 CLI 模式）。
 - **高级模式 · Raw Native `--resume` 直译**：把会话转写成 Claude Code 或 OpenAI Codex 的原生 JSONL 会话文件，可直接 `claude --resume` / `codex resume` 续接。保留最近 60 轮对话，工具调用压缩为摘要。
 
@@ -126,9 +126,9 @@ cargo test
 ## 隐私与安全边界
 
 - **100% Local-First**：所有会话扫描、FTS5 索引与规则版交接包完全在本地完成，默认不发起任何外网请求。
-- **可选 LLM 压缩**：仅在你主动配置 API Key 并点击「AI 深度压缩」时，才会向你指定的模型端点（或本地 Ollama）发送当前待交接会话。密钥以 `0600` 权限仅保存在本地应用配置目录。
+- **可选 LLM 压缩**：CtxBaton 自身仅在你主动配置 API Key 并点击「AI 深度压缩」时，才会向你指定的模型端点（或本地 Ollama）发送当前待交接会话。密钥以 `0600` 权限仅保存在本地应用配置目录。
 - **只读发现，写入只在你触发时发生**：扫描与索引对三家工具的会话库只读，任何情况下都不改动它们的私有数据库。会写入的只有这三类操作：
-  - **交接**：通过官方 CLI / Deep Link 送达，并写入工作区的 `.ctxbaton/handoff.md`。
+  - **交接**：通过官方 CLI / Deep Link 送达，并写入工作区的 `.ctxbaton/handoff.md`。在 Codex 或 Claude 中创建会话时，会用该工具自己的 CLI 以交接包为提示词跑一轮，因此点击后交接包会到达该工具的模型。
   - **Raw Native 直译**：在 `~/.claude/projects` 或 `~/.codex/sessions` 下新增一个会话文件（Codex 另在 `session_index.jsonl` 追加一行），不修改已有会话。
   - **配置同步**：改写你选中的规则文件与 MCP 配置，写入前先做带时间戳的备份。
 
