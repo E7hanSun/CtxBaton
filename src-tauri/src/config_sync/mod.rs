@@ -125,6 +125,8 @@ pub fn sync_project_rules(req: &SyncRulesRequest) -> Result<ConfigSyncResult, St
         }
         let dest = ws.join(target);
         if dest.is_file() {
+            crate::handoff::ensure_ctxbaton_dir(ws)
+                .map_err(|e| format!("create backup dir failed: {e}"))?;
             backups.push(backup_file(&dest, &backup_dir, target)?);
         }
         write_atomic(&dest, &req.content)?;

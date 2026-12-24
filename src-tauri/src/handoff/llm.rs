@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::handoff::redact::redacted_copy;
 use crate::handoff::settings::{LlmProvider, LlmSettings};
 use crate::handoff::HandoffTarget;
 use crate::ucf::{truncate_utf8, EventRole, RepoSnapshot, SessionDetail};
@@ -35,7 +36,7 @@ pub async fn compress_with_llm(
         return Err("No LLM provider configured. Configure one in Settings to use AI compression.".to_string());
     }
 
-    let user_prompt = build_compression_input(detail, repo_snapshot, target, custom_next_step);
+    let user_prompt = compression_prompt(detail, repo_snapshot, target, custom_next_step);
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(60))
         .build()
@@ -209,6 +210,18 @@ pub async fn compress_with_llm(
             Ok((content.trim().to_string(), format!("ollama/{model}")))
         }
     }
+}
+
+/// The session content sent to the model, with secrets redacted first so nothing
+/// secret-looking leaves the machine, whichever provider is configured.
+pub(crate) fn compression_prompt(
+    detail: &SessionDetail,
+    repo_snapshot: Option<&RepoSnapshot>,
+    target: HandoffTarget,
+    custom_next_step: Option<&str>,
+) -> String {
+    let (detail, _) = redacted_copy(detail);
+    build_compression_input(&detail, repo_snapshot, target, custom_next_step)
 }
 
 fn build_compression_input(

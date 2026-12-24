@@ -6,10 +6,11 @@
 pub mod launcher;
 pub mod llm;
 pub mod raw_transfer;
+pub mod redact;
 pub mod settings;
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -66,6 +67,9 @@ pub struct HandoffPackage {
     pub suggested_file_path: Option<String>,
     pub cli_launch_command: Option<String>,
     pub repo_snapshot: Option<RepoSnapshot>,
+    /// Secrets replaced with a placeholder in the session content this brief was built from.
+    #[serde(default)]
+    pub redacted_secrets: usize,
 }
 
 pub fn capture_repo_snapshot(workspace_path: &str) -> Option<RepoSnapshot> {
@@ -135,6 +139,9 @@ fn run_git(cwd: &str, args: &[&str]) -> Option<String> {
 }
 
 pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> HandoffPackage {
+    // Redact before anything is truncated or quoted, so no part of a secret reaches the brief.
+    let (detail, redacted_secrets) = redact::redacted_copy(detail);
+    let detail = &detail;
     let session = &detail.session;
     let repo_snapshot = if opts.include_git_snapshot {
         session
@@ -359,6 +366,7 @@ pub fn generate_smart_handoff(detail: &SessionDetail, opts: &HandoffOptions) -> 
         suggested_file_path,
         cli_launch_command,
         repo_snapshot,
+        redacted_secrets,
     }
 }
 
@@ -391,9 +399,22 @@ fn build_launch_command(
     }
 }
 
+/// Create `<workspace>/.ctxbaton/` and make git ignore everything in it. Briefs and config
+/// backups hold conversation content and must not end up in a commit; a `.gitignore` inside
+/// the directory does that without touching the project's own ignore rules.
+pub fn ensure_ctxbaton_dir(workspace: &Path) -> std::io::Result<PathBuf> {
+    let dir = workspace.join(".ctxbaton");
+    std::fs::create_dir_all(&dir)?;
+    let ignore = dir.join(".gitignore");
+    if !ignore.exists() {
+        std::fs::write(&ignore, "# Local CtxBaton data (handoff briefs, config backups).\n*\n")?;
+    }
+    Ok(dir)
+}
+
 pub fn write_handoff_file(workspace_path: &str, markdown: &str) -> Result<String, String> {
-    let dir = Path::new(workspace_path).join(".ctxbaton");
-    std::fs::create_dir_all(&dir).map_err(|e| format!("Failed to create .ctxbaton dir: {e}"))?;
+    let dir = ensure_ctxbaton_dir(Path::new(workspace_path))
+        .map_err(|e| format!("Failed to create .ctxbaton dir: {e}"))?;
     let file_path = dir.join("handoff.md");
     std::fs::write(&file_path, markdown)
         .map_err(|e| format!("Failed to write handoff.md: {e}"))?;
@@ -540,6 +561,126 @@ mod tests {
         let cleaned = extract_clean_tool_arg(raw, &["CommandLine", "cmd"]);
         assert!(cleaned.starts_with("set -euo pipefail"));
         assert!(!cleaned.starts_with('{'));
+    }
+
+    fn event(role: EventRole, content: &str) -> crate::ucf::Event {
+        crate::ucf::Event {
+            seq: 0,
+            role,
+            timestamp: None,
+            content: content.to_string(),
+            tool_kind: None,
+            tool_name: None,
+            tool_input: None,
+            is_error: false,
+        }
+    }
+
+    fn detail_with(events: Vec<crate::ucf::Event>) -> SessionDetail {
+        SessionDetail {
+            session: crate::ucf::Session {
+                id: "codex:s".to_string(),
+                native_id: "s".to_string(),
+                source_tool: SourceTool::Codex,
+                workspace_path: None,
+                git_branch: None,
+                title: "Wire up billing".to_string(),
+                preview: "Wire up billing".to_string(),
+                model: None,
+                created_at: 0,
+                updated_at: 0,
+                token_estimate: 0,
+                message_count: events.len() as u32,
+                parent_session_id: None,
+                is_archived: false,
+                source_path: "/tmp/s.jsonl".to_string(),
+                source_mtime_ms: 0,
+                source_size_bytes: 0,
+            },
+            events,
+            artifacts: Vec::new(),
+        }
+    }
+
+    fn rule_options() -> HandoffOptions {
+        HandoffOptions {
+            target: HandoffTarget::Codex,
+            include_git_snapshot: false,
+            include_artifacts: true,
+            max_recent_turns: 12,
+            custom_next_step: None,
+            use_llm: false,
+        }
+    }
+
+    #[test]
+    fn test_brief_never_contains_secrets_from_the_session() {
+        // Assembled at runtime so the source holds no literal shaped like a real key.
+        let stripe = format!("sk_{}", "live_51AbCdEfGhIjKlMnOpQrStUv");
+        let bearer = "abcdefghij0123456789klmnopqrst";
+        let mut run = event(EventRole::Tool, "Call `shell`");
+        run.tool_kind = Some(ToolKind::RunCommand);
+        run.tool_name = Some("shell".to_string());
+        run.tool_input = Some(format!(
+            r#"{{"command":"curl -H 'Authorization: Bearer {bearer}' https://api.example.com/charges"}}"#
+        ));
+        let mut failure = event(EventRole::Tool, "401 Unauthorized: db_password=hunter2 rejected");
+        failure.is_error = true;
+
+        let detail = detail_with(vec![
+            event(EventRole::User, &format!("Use my key {stripe} to create a test charge")),
+            run,
+            failure,
+            event(EventRole::Assistant, "The charge endpoint returns 401."),
+        ]);
+        let pkg = generate_smart_handoff(&detail, &rule_options());
+
+        for secret in [stripe.as_str(), bearer, "hunter2"] {
+            assert!(!pkg.markdown.contains(secret), "leaked {secret}:\n{}", pkg.markdown);
+        }
+        assert_eq!(pkg.redacted_secrets, 3);
+        // The surrounding context is what the next agent needs, and it is still there.
+        assert!(pkg.markdown.contains(&format!("Use my key {} to create a test charge", redact::REDACTED)));
+        assert!(pkg.markdown.contains("https://api.example.com/charges"));
+        assert!(pkg.markdown.contains("The charge endpoint returns 401."));
+    }
+
+    #[test]
+    fn test_secret_cut_by_truncation_does_not_leak_its_prefix() {
+        // The brief quotes the first 800 bytes of the opening request; this key straddles that.
+        let key = format!("sk-{}", "proj-ZZtop0123456789AbCdEf0123456789AbCdEf");
+        let request = format!("{} {key} is the key", "context ".repeat(98));
+        assert!(request.find(&key).unwrap() < 800 && request.len() > 800);
+
+        let pkg = generate_smart_handoff(&detail_with(vec![event(EventRole::User, &request)]), &rule_options());
+        assert!(!pkg.markdown.contains("sk-proj-ZZ"), "{}", pkg.markdown);
+        assert_eq!(pkg.redacted_secrets, 1);
+    }
+
+    #[test]
+    fn test_ctxbaton_dir_is_ignored_by_git() {
+        let ws = tempfile::tempdir().unwrap();
+        let git = |args: &[&str]| {
+            Command::new("git")
+                .arg("-C")
+                .arg(ws.path())
+                .args(args)
+                .output()
+                .unwrap()
+        };
+        assert!(git(&["init", "-q"]).status.success());
+        std::fs::write(ws.path().join("tracked.txt"), "x").unwrap();
+
+        let file = write_handoff_file(&ws.path().to_string_lossy(), "# brief").unwrap();
+        assert!(Path::new(&file).is_file());
+        let status = git(&["status", "--porcelain", "--untracked-files=all"]);
+        assert_eq!(String::from_utf8_lossy(&status.stdout).trim(), "?? tracked.txt");
+
+        // An ignore file that is already there is left as it is.
+        let ignore = ws.path().join(".ctxbaton").join(".gitignore");
+        std::fs::write(&ignore, "custom\n").unwrap();
+        write_handoff_file(&ws.path().to_string_lossy(), "# brief 2").unwrap();
+        assert_eq!(std::fs::read_to_string(&ignore).unwrap(), "custom\n");
     }
 
     #[test]
