@@ -35,6 +35,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Frontend unit tests
+        run: pnpm test
+
       - name: Typecheck & Vite build
         run: pnpm build
 
